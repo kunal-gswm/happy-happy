@@ -330,7 +330,7 @@ export function MediaDetailPage() {
       </div>
 
       {/* Authorized Source Availability Panel */}
-      <section ref={sourcesSectionRef} className="space-y-4 scroll-mt-6">
+      <section ref={sourcesSectionRef} className="space-y-4 scroll-mt-24">
         <h2 className="text-[22px] font-semibold tracking-tight text-[#F0F1F3]">
           Authorized Sources{' '}
           {selectedEpisode ? `• S${selectedEpisode.season}E${selectedEpisode.episode}` : ''}
@@ -413,7 +413,12 @@ export function MediaDetailPage() {
           <div className="neu-recessed flex items-start gap-3 rounded-[20px] p-5 text-[14px] text-[#D4AD76]">
             <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
             <div>
-              <div className="font-semibold">No Authorized Playable Source Available</div>
+              <div className="font-semibold">
+                No Authorized Playable Source Available
+                {selectedEpisode
+                  ? ` for S${selectedEpisode.season}E${selectedEpisode.episode} (${selectedEpisode.title})`
+                  : ''}
+              </div>
               <p className="mt-1 text-[13px] text-[#A0A5AD]">
                 {resolution?.fallbackRecommendation ||
                   'Metadata was retrieved, but no enabled provider has an authorized playable stream for this title.'}
