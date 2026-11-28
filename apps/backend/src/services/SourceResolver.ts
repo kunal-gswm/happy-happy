@@ -44,8 +44,27 @@ export class SourceResolver {
     }
 
     const enabled = this.registry.getEnabledProviders();
-    const results = await Promise.allSettled(
-      enabled.map((provider) => this.resolveWithTimeout(provider, query))
+    const MAX_CONCURRENT = 5;
+    const results: Array<
+      PromiseSettledResult<{ sources: PlayableSource[]; diagnostic: ProviderDiagnostic }>
+    > = new Array(enabled.length);
+
+    let nextIdx = 0;
+    const worker = async () => {
+      while (nextIdx < enabled.length) {
+        const idx = nextIdx++;
+        const provider = enabled[idx];
+        try {
+          const val = await this.resolveWithTimeout(provider, query);
+          results[idx] = { status: 'fulfilled', value: val };
+        } catch (reason) {
+          results[idx] = { status: 'rejected', reason };
+        }
+      }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(MAX_CONCURRENT, enabled.length) }, () => worker())
     );
 
     const sources: PlayableSource[] = [];

@@ -32,12 +32,30 @@ export class AddonManifestService {
     return parsed.data;
   }
 
-  supportsResource(manifest: AddonManifest, resourceName: string, mediaType: string): boolean {
+  supportsResource(
+    manifest: AddonManifest,
+    resourceName: string,
+    mediaType: string,
+    id?: string
+  ): boolean {
     const typeMatch = manifest.types.includes(mediaType);
     if (!typeMatch) return false;
+
     return manifest.resources.some((r) => {
-      if (typeof r === 'string') return r === resourceName;
-      return r.name === resourceName && (!r.types || r.types.includes(mediaType));
+      if (typeof r === 'string') {
+        if (r !== resourceName) return false;
+        if (id && manifest.idPrefixes?.length) {
+          return manifest.idPrefixes.some((p) => id.startsWith(p));
+        }
+        return true;
+      }
+      if (r.name !== resourceName) return false;
+      if (r.types && !r.types.includes(mediaType)) return false;
+      const prefixes = r.idPrefixes ?? manifest.idPrefixes;
+      if (id && prefixes?.length) {
+        return prefixes.some((p) => id.startsWith(p));
+      }
+      return true;
     });
   }
 }

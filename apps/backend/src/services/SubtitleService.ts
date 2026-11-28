@@ -17,9 +17,20 @@ export function convertSrtToVtt(srtContent: string): string {
 }
 
 export class SubtitleService {
-  async fetchAndNormalizeToVtt(remoteUrl: string): Promise<string> {
-    const safeUrl = await assertSafeRemoteUrl(remoteUrl);
-    const res = await fetch(safeUrl.toString(), { signal: AbortSignal.timeout(8000) });
+  async fetchAndNormalizeToVtt(remoteUrl: string, allowTrustedLocal = false): Promise<string> {
+    let targetUrl: URL;
+    if (allowTrustedLocal) {
+      targetUrl = new URL(remoteUrl);
+      if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
+        throw new Error(`Unsupported subtitle protocol: ${targetUrl.protocol}`);
+      }
+    } else {
+      targetUrl = await assertSafeRemoteUrl(remoteUrl);
+    }
+    const res = await fetch(targetUrl.toString(), {
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
+    });
     if (!res.ok) {
       throw new Error(`Subtitle fetch failed with HTTP ${res.status}`);
     }

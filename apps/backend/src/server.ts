@@ -441,7 +441,22 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
     const { url } = req.query as { url?: string };
     if (!url) return reply.code(400).send({ error: 'Missing url' });
     try {
-      const vtt = await subtitle.fetchAndNormalizeToVtt(url);
+      let allowTrustedLocal = false;
+      try {
+        const targetOrigin = new URL(url).origin;
+        const addons = await addonRegistry.listAddons();
+        allowTrustedLocal = addons.some((a) => {
+          if (!a.enabled || !a.trustedLocal) return false;
+          try {
+            return new URL(a.baseUrl).origin === targetOrigin;
+          } catch {
+            return false;
+          }
+        });
+      } catch {
+        allowTrustedLocal = false;
+      }
+      const vtt = await subtitle.fetchAndNormalizeToVtt(url, allowTrustedLocal);
       reply.header('Content-Type', 'text/vtt; charset=utf-8');
       return reply.send(vtt);
     } catch (err) {

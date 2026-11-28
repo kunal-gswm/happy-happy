@@ -9,6 +9,7 @@ import { AddonValidationService } from './AddonValidationService.js';
 
 interface CacheEntry {
   sources: PlayableSource[];
+  skippedReasons: string[];
   expiresAt: number;
 }
 
@@ -30,10 +31,27 @@ export class AddonStreamService {
     matchedTitle: string,
     authHeaders?: Record<string, string>
   ): Promise<PlayableSource[]> {
+    const detailed = await this.resolveStreamsWithDiagnostics(
+      addon,
+      mediaType,
+      externalId,
+      matchedTitle,
+      authHeaders
+    );
+    return detailed.sources;
+  }
+
+  async resolveStreamsWithDiagnostics(
+    addon: ConfiguredAddon,
+    mediaType: 'movie' | 'series',
+    externalId: string,
+    matchedTitle: string,
+    authHeaders?: Record<string, string>
+  ): Promise<{ sources: PlayableSource[]; skippedReasons: string[] }> {
     const cacheKey = `${addon.id}:${mediaType}:${externalId}`;
     const cached = this.cache.get(cacheKey);
     if (cached && Date.now() < cached.expiresAt) {
-      return cached.sources;
+      return { sources: cached.sources, skippedReasons: cached.skippedReasons };
     }
 
     const streamUrl = `${addon.baseUrl}/stream/${encodeURIComponent(mediaType)}/${encodeURIComponent(externalId)}.json`;
@@ -48,14 +66,22 @@ export class AddonStreamService {
     const variants: QualityVariant[] = [];
     const subtitles: SubtitleTrack[] = [];
     const seenSubs = new Set<string>();
+    const skippedReasons = new Set<string>();
 
     for (const s of rawStreams) {
-      if (!s.url || typeof s.url !== 'string') continue;
+      if (!s.url || typeof s.url !== 'string') {
+        if (s.infoHash) skippedReasons.add('infoHash (BitTorrent unsupported)');
+        else if (s.externalUrl) skippedReasons.add('externalUrl only (not a direct stream)');
+        else if (s.ytId) skippedReasons.add('ytId (YouTube embed unsupported)');
+        else skippedReasons.add('missing stream url');
+        continue;
+      }
 
       let validatedUrl: URL;
       try {
         validatedUrl = await this.validator.validateEndpointUrl(s.url, addon.trustedLocal);
-      } catch {
+      } catch (err) {
+        skippedReasons.add(err instanceof Error ? err.message : 'blocked stream url');
         continue;
       }
 
@@ -70,7 +96,6 @@ export class AddonStreamService {
         format === 'mp4' ||
         format === 'webm' ||
         format === 'hls' ||
-        format === 'dash' ||
         (format === 'other' && !s.behaviorHints?.notWebReady);
 
       variants.push({
@@ -135,9 +160,14 @@ export class AddonStreamService {
       }
     }
 
+    const skipped = Array.from(skippedReasons);
     if (variants.length === 0) {
-      this.cache.set(cacheKey, { sources: [], expiresAt: Date.now() + 30_000 });
-      return [];
+      this.cache.set(cacheKey, {
+        sources: [],
+        skippedReasons: skipped,
+        expiresAt: Date.now() + 30_000,
+      });
+      return { sources: [], skippedReasons: skipped };
     }
 
     const source: PlayableSource = {
@@ -159,8 +189,9 @@ export class AddonStreamService {
 
     this.cache.set(cacheKey, {
       sources: [source],
+      skippedReasons: skipped,
       expiresAt: Date.now() + STREAM_CACHE_TTL_MS,
     });
-    return [source];
+    return { sources: [source], skippedReasons: skipped };
   }
 }

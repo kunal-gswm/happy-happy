@@ -87,7 +87,11 @@ export class AddonRegistry {
         const isSeries = query.seasonNumber !== undefined && query.episodeNumber !== undefined;
         const mediaType: 'movie' | 'series' = isSeries ? 'series' : 'movie';
 
-        if (!this.manifestService.supportsResource(addon.manifest, 'stream', mediaType)) {
+        const imdbId =
+          query.imdbId ||
+          (query.mediaId.startsWith('imdb:') ? query.mediaId.slice('imdb:'.length) : undefined);
+
+        if (!this.manifestService.supportsResource(addon.manifest, 'stream', mediaType, imdbId)) {
           return {
             sources: [],
             diagnostic: {
@@ -95,15 +99,11 @@ export class AddonRegistry {
               providerName: addon.name,
               available: false,
               lastValidation: new Date().toISOString(),
-              failureReason: `Addon does not support ${mediaType} streams`,
+              failureReason: `Addon does not support ${mediaType} streams${imdbId ? ` for ${imdbId}` : ''}`,
               latencyMs: Date.now() - start,
             },
           };
         }
-
-        const imdbId =
-          query.imdbId ||
-          (query.mediaId.startsWith('imdb:') ? query.mediaId.slice('imdb:'.length) : undefined);
 
         if (!imdbId) {
           return {
@@ -124,13 +124,14 @@ export class AddonRegistry {
           : imdbId;
 
         try {
-          const sources = await this.streamService.resolveStreams(
-            addon,
-            mediaType,
-            lookupId,
-            query.title,
-            authHeaders
-          );
+          const { sources, skippedReasons } =
+            await this.streamService.resolveStreamsWithDiagnostics(
+              addon,
+              mediaType,
+              lookupId,
+              query.title,
+              authHeaders
+            );
 
           const primary = sources[0]?.variants[0];
           return {
@@ -142,7 +143,12 @@ export class AddonRegistry {
               resolution: primary?.resolution,
               available: sources.length > 0,
               lastValidation: new Date().toISOString(),
-              failureReason: sources.length === 0 ? 'Addon returned no playable streams' : undefined,
+              failureReason:
+                sources.length === 0
+                  ? skippedReasons.length > 0
+                    ? `Skipped unsupported streams: ${skippedReasons.join(', ')}`
+                    : 'Addon returned no playable streams'
+                  : undefined,
               latencyMs: Date.now() - start,
             },
           };

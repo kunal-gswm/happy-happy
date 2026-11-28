@@ -2,6 +2,7 @@ import type { VideoFormat, VideoResolution } from '@happy-happy/shared';
 import { assertSafeRemoteUrl } from '../../security/ssrfGuard.js';
 
 const MAX_JSON_BYTES = 2 * 1024 * 1024; // 2 MB
+const MAX_REDIRECTS = 3;
 
 export class AddonValidationService {
   async validateEndpointUrl(rawUrl: string, trustedLocal: boolean): Promise<URL> {
@@ -32,25 +33,41 @@ export class AddonValidationService {
     } = {}
   ): Promise<T> {
     const trustedLocal = Boolean(options.trustedLocal);
-    const safeUrl = await this.validateEndpointUrl(rawUrl, trustedLocal);
     const timeoutMs = options.timeoutMs ?? 5000;
+    let currentUrl = (await this.validateEndpointUrl(rawUrl, trustedLocal)).toString();
+    let res: Response | null = null;
 
-    const res = await fetch(safeUrl.toString(), {
-      method: 'GET',
-      redirect: 'follow',
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': 'Happy-Happy-Addon-Client/1.0',
-        ...(options.headers || {}),
-      },
-    });
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      res = await fetch(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'Happy-Happy-Addon-Client/1.0',
+          ...(options.headers || {}),
+        },
+      });
 
-    // Validate final URL after redirects against SSRF
-    if (res.url && res.url !== safeUrl.toString()) {
-      await this.validateEndpointUrl(res.url, trustedLocal);
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location');
+        if (!location) {
+          throw new Error(`Addon returned redirect HTTP ${res.status} without Location`);
+        }
+        const resolvedRedirect = new URL(location, currentUrl).toString();
+        // Validate redirect destination BEFORE fetching it
+        currentUrl = (await this.validateEndpointUrl(resolvedRedirect, trustedLocal)).toString();
+        continue;
+      }
+      break;
     }
 
+    if (!res) {
+      throw new Error('No response from addon');
+    }
+    if (res.status >= 300 && res.status < 400) {
+      throw new Error('Addon exceeded maximum redirect hops');
+    }
     if (!res.ok) {
       throw new Error(`Addon returned HTTP ${res.status}`);
     }

@@ -41,6 +41,9 @@ export interface AddonStreamItem {
   description?: string;
   url?: string;
   externalUrl?: string;
+  infoHash?: string;
+  fileIdx?: number;
+  ytId?: string;
   subtitles?: AddonSubtitleItem[];
   behaviorHints?: {
     notWebReady?: boolean;
