@@ -234,7 +234,7 @@ test('Phase 9 Protocol: idPrefixes filtering, unsupported stream diagnostics, an
     // kitsu: addon must NOT be queried for tt1234567
     assert.equal(kitsuStreamRequests, 0);
 
-    // Should have MP4 (native) and DASH (requiresTranscode: true) variants
+    // Should have MP4 (native), while DASH is marked unsupported and excluded
     const addonSources = resolved.sources.filter((s) => s.providerId.startsWith('addon:'));
     const allVariants = addonSources.flatMap((s) => s.variants);
     const mp4Variant = allVariants.find((v) => v.format === 'mp4');
@@ -243,8 +243,7 @@ test('Phase 9 Protocol: idPrefixes filtering, unsupported stream diagnostics, an
     assert.equal(mp4Variant.requiresTranscode, false);
     assert.ok(addonSources.some((s) => s.subtitles.length === 1), 'Expected 1 subtitle track');
 
-    assert.ok(dashVariant, 'Expected DASH variant');
-    assert.equal(dashVariant.requiresTranscode, true);
+    assert.equal(dashVariant, undefined, 'MPEG-DASH must be excluded as unsupported');
 
     // Diagnostic for torrentOnlyAddon should report skipped unsupported streams
     const diagEntry = resolved.diagnostics.find((d) => d.providerName === 'Torrent Only Addon');

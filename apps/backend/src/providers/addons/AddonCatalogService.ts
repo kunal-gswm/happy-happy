@@ -19,9 +19,19 @@ export class AddonCatalogService {
     addon: ConfiguredAddon,
     type: string,
     catalogId: string,
-    authHeaders?: Record<string, string>
+    authHeaders?: Record<string, string>,
+    extra?: Record<string, string | number>
   ): Promise<MediaSummary[]> {
-    const url = `${addon.baseUrl}/catalog/${encodeURIComponent(type)}/${encodeURIComponent(catalogId)}.json`;
+    const extraEntries = Object.entries(extra || {}).filter(
+      ([, v]) => v !== undefined && v !== null && String(v).trim() !== ''
+    );
+    const extraSegment =
+      extraEntries.length > 0
+        ? `/${extraEntries
+            .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
+            .join('&')}`
+        : '';
+    const url = `${addon.baseUrl}/catalog/${encodeURIComponent(type)}/${encodeURIComponent(catalogId)}${extraSegment}.json`;
     const data = await this.validator.fetchJsonSafe<{ metas?: AddonMetaItem[] }>(url, {
       trustedLocal: addon.trustedLocal,
       timeoutMs: 5000,

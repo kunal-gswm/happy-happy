@@ -10,17 +10,22 @@ import {
 } from './ProviderRegistry.js';
 
 const NEGATIVE_CACHE_TTL_MS = 60 * 1000;
+const POSITIVE_CACHE_TTL_MS = 30 * 1000;
 
 export class SourceResolver {
   private readonly negativeCache = new Map<
     string,
     { result: SourceResolutionResult; expiresAt: number }
   >();
+  private readonly positiveCache = new Map<
+    string,
+    { result: SourceResolutionResult; expiresAt: number }
+  >();
 
   constructor(private readonly registry: ProviderRegistry) {}
 
-  private buildCacheKey(query: MediaSourceQuery): string {
-    return `${query.mediaId}:${query.seasonNumber ?? ''}:${query.episodeNumber ?? ''}`;
+  private buildCacheKey(query: MediaSourceQuery, enabledIds: string[]): string {
+    return `${query.mediaId}:${query.seasonNumber ?? ''}:${query.episodeNumber ?? ''}:${enabledIds.join(',')}`;
   }
 
   private async resolveWithTimeout(
@@ -37,13 +42,20 @@ export class SourceResolver {
   }
 
   async resolve(query: MediaSourceQuery): Promise<SourceResolutionResult> {
-    const key = this.buildCacheKey(query);
+    const enabled = this.registry.getEnabledProviders();
+    const key = this.buildCacheKey(
+      query,
+      enabled.map((p) => p.id).sort()
+    );
+    const cachedPos = this.positiveCache.get(key);
+    if (cachedPos && Date.now() < cachedPos.expiresAt) {
+      return cachedPos.result;
+    }
     const cachedNeg = this.negativeCache.get(key);
     if (cachedNeg && Date.now() < cachedNeg.expiresAt) {
       return cachedNeg.result;
     }
 
-    const enabled = this.registry.getEnabledProviders();
     const MAX_CONCURRENT = 5;
     const results: Array<
       PromiseSettledResult<{ sources: PlayableSource[]; diagnostic: ProviderDiagnostic }>
@@ -115,8 +127,13 @@ export class SourceResolver {
         result,
         expiresAt: Date.now() + NEGATIVE_CACHE_TTL_MS,
       });
+      this.positiveCache.delete(key);
     } else {
       this.negativeCache.delete(key);
+      this.positiveCache.set(key, {
+        result,
+        expiresAt: Date.now() + POSITIVE_CACHE_TTL_MS,
+      });
     }
 
     return result;

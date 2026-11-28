@@ -91,6 +91,10 @@ export class AddonStreamService {
 
       const labelText = [s.name, s.title, s.description].filter(Boolean).join(' • ') || 'Stream';
       const format = this.validator.detectFormatFromUrl(normalizedUrl);
+      if (format === 'dash') {
+        skippedReasons.add('dash (MPEG-DASH unsupported)');
+        continue;
+      }
       const resolution = this.validator.extractResolutionFromLabel(labelText);
       const isBrowserNative =
         format === 'mp4' ||
