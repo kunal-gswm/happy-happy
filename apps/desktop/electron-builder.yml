@@ -1,0 +1,46 @@
+appId: com.happyhappy.media
+productName: Happy Happy
+electronVersion: 35.7.5
+npmRebuild: false
+nodeGypRebuild: false
+directories:
+  output: release
+files:
+  - dist/**/*
+  - assets/**/*
+  - web-dist/**/*
+  - "!**/data/**"
+  - "!**/*.mp4"
+  - "!**/*.mkv"
+win:
+  icon: assets/icon-512.png
+  extraResources:
+    - from: ../../node_modules/ffmpeg-static/ffmpeg.exe
+      to: bin/ffmpeg.exe
+    - from: ../../node_modules/ffprobe-static/bin/win32/x64/ffprobe.exe
+      to: bin/ffprobe.exe
+    - from: ../../THIRD_PARTY_NOTICES.md
+      to: THIRD_PARTY_NOTICES.md
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Happy Happy
+linux:
+  icon: assets/icon-512.png
+  target:
+    - AppImage
+    - deb
+  category: AudioVideo
+mac:
+  icon: assets/icon-1024.png
+  target:
+    - dmg
+    - zip

@@ -1,0 +1,740 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import Fastify, { type FastifyInstance } from 'fastify';
+import cors from '@fastify/cors';
+import jwt from '@fastify/jwt';
+import rateLimit from '@fastify/rate-limit';
+import swagger from '@fastify/swagger';
+import swaggerUi from '@fastify/swagger-ui';
+import { z } from 'zod';
+import { createDatabase, type DbContext } from '@happy-happy/db';
+import { getBrandConfig, type ContentCategory, type SearchFilters } from '@happy-happy/shared';
+import { loadConfig, type AppConfig } from './config.js';
+import { isPathWithinRoots } from './security/pathGuard.js';
+import { verifyMediaToken } from './security/signedUrl.js';
+import { assertSafeRemoteUrl } from './security/ssrfGuard.js';
+import { AuthenticationService } from './services/AuthenticationService.js';
+import { DownloadService } from './services/DownloadService.js';
+import { FFmpegService } from './services/FFmpegService.js';
+import { HistoryService } from './services/HistoryService.js';
+import { ImageService } from './services/ImageService.js';
+import { LibraryService } from './services/LibraryService.js';
+import { MetadataService } from './services/MetadataService.js';
+import { buildSourceQueryFromDetail, ProviderRegistry } from './services/ProviderRegistry.js';
+import { SearchService } from './services/SearchService.js';
+import { SourceResolver } from './services/SourceResolver.js';
+import { SubtitleService } from './services/SubtitleService.js';
+import { UserPreferencesService } from './services/UserPreferencesService.js';
+import { VLCIntegrationService } from './services/VLCIntegrationService.js';
+
+export interface AppServerContext {
+  app: FastifyInstance;
+  dbContext: DbContext;
+  config: AppConfig;
+  services: {
+    auth: AuthenticationService;
+    preferences: UserPreferencesService;
+    history: HistoryService;
+    metadata: MetadataService;
+    image: ImageService;
+    search: SearchService;
+    providerRegistry: ProviderRegistry;
+    sourceResolver: SourceResolver;
+    subtitle: SubtitleService;
+    ffmpeg: FFmpegService;
+    vlc: VLCIntegrationService;
+    library: LibraryService;
+    download: DownloadService;
+  };
+}
+
+export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppServerContext> {
+  const config = { ...loadConfig(), ...overrides };
+  const dbContext = await createDatabase({
+    databaseUrl: config.databaseUrl,
+    pgliteDataDir: config.pgliteDataDir,
+  });
+
+  const app = Fastify({
+    logger: config.nodeEnv !== 'test',
+  });
+
+  await app.register(cors, {
+    origin:
+      config.corsOrigin === '*'
+        ? true
+        : config.corsOrigin === 'desktop'
+          ? (origin, cb) => {
+              // Allow file:// (origin === 'null' or undefined) and local Vite dev server only
+              if (!origin || origin === 'null' || origin === 'http://localhost:5173') {
+                cb(null, true);
+              } else {
+                cb(new Error('CORS blocked for untrusted origin'), false);
+              }
+            }
+          : [config.corsOrigin, 'http://localhost:5173', 'http://127.0.0.1:5173'],
+    credentials: true,
+  });
+
+  await app.register(rateLimit, {
+    max: 300,
+    timeWindow: '1 minute',
+  });
+
+  await app.register(jwt, {
+    secret: config.jwtSecret,
+  });
+
+  await app.register(swagger, {
+    openapi: {
+      info: {
+        title: `${config.appName} API`,
+        description: 'Universal Media Streaming and Library Management Platform API',
+        version: '1.0.0',
+      },
+    },
+  });
+
+  await app.register(swaggerUi, {
+    routePrefix: '/docs',
+  });
+
+  const auth = new AuthenticationService(dbContext.db);
+  const preferences = new UserPreferencesService(dbContext.db);
+  const history = new HistoryService(dbContext.db);
+  const metadata = new MetadataService(config);
+  const image = new ImageService(config.imageCacheDir);
+  await image.init();
+  const search = new SearchService(dbContext.db, metadata);
+  const providerRegistry = new ProviderRegistry(dbContext.db, config);
+  await providerRegistry.syncWithDatabase();
+  const sourceResolver = new SourceResolver(providerRegistry);
+  const subtitle = new SubtitleService();
+  const ffmpeg = new FFmpegService(config.tempProcessingDir);
+  await ffmpeg.init();
+  const vlc = new VLCIntegrationService(config.vlcPath);
+  const library = new LibraryService(dbContext.db, config, ffmpeg, metadata);
+  const download = new DownloadService(dbContext.db, config, library);
+  await download.init();
+
+  const defaultUser = await auth.ensureDefaultLocalUser();
+
+  function isLoopbackIp(ip?: string): boolean {
+    return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+  }
+
+  function hasValidAuthOrLoopback(req: { ip?: string; headers: { authorization?: string } }): boolean {
+    if (isLoopbackIp(req.ip)) return true;
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith('Bearer ')) return false;
+    try {
+      app.jwt.verify(authHeader.slice(7));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function resolveUserId(authHeader?: string): Promise<string> {
+    if (authHeader?.startsWith('Bearer ')) {
+      try {
+        const payload = app.jwt.verify<{ sub: string }>(authHeader.slice(7));
+        if (payload?.sub) return payload.sub;
+      } catch {
+        // Fall back to default local user if token invalid in local mode
+      }
+    }
+    return defaultUser.id;
+  }
+
+  // -------------------- Health & Branding --------------------
+  app.get('/api/health', async (req) => {
+    const vlcStatus = await vlc.detect();
+    const authorized = hasValidAuthOrLoopback(req);
+    return {
+      status: 'ok',
+      appName: config.appName,
+      dbMode: dbContext.mode,
+      tmdbConfigured: metadata.hasTmdbKey(),
+      ffmpeg: await ffmpeg.checkAvailability(),
+      vlc: authorized
+        ? vlcStatus
+        : { detected: vlcStatus.detected, platform: vlcStatus.platform },
+    };
+  });
+
+  app.get('/api/branding', async () => getBrandConfig(process.env));
+
+  // -------------------- Authentication --------------------
+  app.post('/api/auth/register', async (req, reply) => {
+    const schema = z.object({
+      email: z.string().email(),
+      username: z.string().min(2).max(40),
+      password: z.string().min(6).max(128),
+    });
+    const body = schema.parse(req.body);
+    try {
+      const user = await auth.register(body.email, body.username, body.password);
+      const token = app.jwt.sign({ sub: user.id, email: user.email, username: user.username });
+      return { user, token };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : 'Registration failed' });
+    }
+  });
+
+  app.post('/api/auth/login', async (req, reply) => {
+    const schema = z.object({
+      identifier: z.string().min(1),
+      password: z.string().min(1),
+    });
+    const body = schema.parse(req.body);
+    try {
+      const user = await auth.login(body.identifier, body.password);
+      const token = app.jwt.sign({ sub: user.id, email: user.email, username: user.username });
+      return { user, token };
+    } catch {
+      return reply.code(401).send({ error: 'Invalid credentials' });
+    }
+  });
+
+  app.get('/api/auth/me', async (req) => {
+    const userId = await resolveUserId(req.headers.authorization);
+    const user = await auth.getUserById(userId);
+    return { user };
+  });
+
+  // -------------------- Discovery & Metadata --------------------
+  app.get('/api/discover/home', async () => {
+    return metadata.getHomeFeeds();
+  });
+
+  app.get('/api/search', async (req) => {
+    const q = req.query as Record<string, string | undefined>;
+    const filters: SearchFilters = {
+      query: q.q || q.query || '',
+      category: (q.category as ContentCategory | 'all') || 'all',
+      genre: q.genre,
+      yearFrom: q.yearFrom ? Number(q.yearFrom) : undefined,
+      yearTo: q.yearTo ? Number(q.yearTo) : undefined,
+      language: q.language,
+      resolution: q.resolution as SearchFilters['resolution'],
+      format: q.format as SearchFilters['format'],
+      audioCodec: q.audioCodec as SearchFilters['audioCodec'],
+      sortBy: (q.sortBy as SearchFilters['sortBy']) || 'popularity',
+      page: q.page ? Number(q.page) : 1,
+      limit: q.limit ? Number(q.limit) : 24,
+    };
+    const result = await search.search(filters, req.id);
+    if (filters.query) {
+      req.log.info(
+        {
+          searchTelemetry: {
+            requestId: result.telemetry.requestId,
+            query: result.telemetry.query,
+            cacheStatus: result.telemetry.cacheStatus,
+            totalDurationMs: result.telemetry.totalDurationMs,
+            resultCount: result.telemetry.resultCount,
+            dedupedCount: result.telemetry.dedupedCount,
+            failures: result.telemetry.providerFailures,
+          },
+        },
+        'search completed'
+      );
+    }
+    return result;
+  });
+
+  app.get('/api/diagnostics/search', async (req, reply) => {
+    if (!hasValidAuthOrLoopback(req)) {
+      return reply.code(403).send({ error: 'Unauthorized diagnostics access' });
+    }
+    return { metrics: search.getRecentMetrics() };
+  });
+
+  app.post('/api/cache/invalidate', async (req, reply) => {
+    if (!hasValidAuthOrLoopback(req)) {
+      return reply.code(403).send({ error: 'Unauthorized cache invalidation' });
+    }
+    const body = (req.body as { prefix?: string } | undefined) || {};
+    const cleared = metadata.invalidateCache(body.prefix);
+    return { cleared };
+  });
+
+  app.get('/api/media/:id', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const decodedId = decodeURIComponent(id);
+    const userId = await resolveUserId(req.headers.authorization);
+
+    if (decodedId.startsWith('local:')) {
+      const file = await library.getFileById(decodedId.slice('local:'.length));
+      if (!file) return reply.code(404).send({ error: 'Local media file not found' });
+      const inWatchlist = await history.isInWatchlist(userId, decodedId);
+      return {
+        id: decodedId,
+        title: file.parsedTitle,
+        category: (file.category as ContentCategory) || 'movie',
+        releaseYear: file.parsedYear ?? undefined,
+        runtimeMinutes: file.durationSeconds ? Math.round(file.durationSeconds / 60) : undefined,
+        genres: ['Local Library'],
+        externalIds: {},
+        artwork: {
+          posterOriginal: file.posterUrl ?? undefined,
+          posterW500: file.posterUrl ?? undefined,
+        },
+        providerOrigin: 'local',
+        hasPlayableSource: true,
+        maxResolution: file.resolution ?? undefined,
+        inWatchlist,
+        productionCompanies: [],
+        cast: [],
+        crew: [],
+        directors: [],
+        similar: [],
+      };
+    }
+
+    const detail = await metadata.getDetail(decodedId);
+    if (!detail) return reply.code(404).send({ error: 'Media not found' });
+    const inWatchlist = await history.isInWatchlist(userId, decodedId);
+    return { ...detail, inWatchlist };
+  });
+
+  // -------------------- Source Resolution & Providers --------------------
+  app.get('/api/providers', async () => {
+    return { providers: providerRegistry.listProviders() };
+  });
+
+  app.patch('/api/providers/:id', async (req, reply) => {
+    if (!hasValidAuthOrLoopback(req)) {
+      return reply.code(403).send({ error: 'Unauthorized provider modification' });
+    }
+    const { id } = req.params as { id: string };
+    const { enabled } = z.object({ enabled: z.boolean() }).parse(req.body);
+    await providerRegistry.setProviderEnabled(decodeURIComponent(id), enabled);
+    return { ok: true };
+  });
+
+  app.get('/api/sources/:mediaId', async (req, reply) => {
+    const { mediaId } = req.params as { mediaId: string };
+    const { season, episode } = req.query as { season?: string; episode?: string };
+    const decodedId = decodeURIComponent(mediaId);
+
+    if (decodedId.startsWith('local:')) {
+      const file = await library.getFileById(decodedId.slice('local:'.length));
+      if (!file) return reply.code(404).send({ error: 'Local file not found' });
+      return sourceResolver.resolve({
+        mediaId: decodedId,
+        title: file.parsedTitle,
+        year: file.parsedYear ?? undefined,
+        seasonNumber: file.seasonNumber ?? undefined,
+        episodeNumber: file.episodeNumber ?? undefined,
+      });
+    }
+
+    const detail = await metadata.getDetail(decodedId);
+    if (!detail) return reply.code(404).send({ error: 'Media not found' });
+
+    const query = buildSourceQueryFromDetail(
+      detail,
+      season ? Number(season) : undefined,
+      episode ? Number(episode) : undefined
+    );
+    return sourceResolver.resolve(query);
+  });
+
+  // -------------------- Image Cache Proxy --------------------
+  app.get('/api/images/proxy', async (req, reply) => {
+    const { url } = req.query as { url?: string };
+    if (!url) return reply.code(400).send({ error: 'Missing url parameter' });
+    try {
+      const { buffer, contentType } = await image.getCachedImage(url);
+      reply.header('Content-Type', contentType);
+      reply.header('Cache-Control', 'public, max-age=86400');
+      return reply.send(buffer);
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : 'Image proxy failed' });
+    }
+  });
+
+  // -------------------- Subtitles --------------------
+  app.get('/api/subtitles/proxy', async (req, reply) => {
+    const { url } = req.query as { url?: string };
+    if (!url) return reply.code(400).send({ error: 'Missing url' });
+    try {
+      const vtt = await subtitle.fetchAndNormalizeToVtt(url);
+      reply.header('Content-Type', 'text/vtt; charset=utf-8');
+      return reply.send(vtt);
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : 'Subtitle fetch failed' });
+    }
+  });
+
+  // -------------------- Playback & Local Streaming --------------------
+  app.get('/api/playback/local/:fileId', async (req, reply) => {
+    const { fileId } = req.params as { fileId: string };
+    const { token, remux } = req.query as { token?: string; remux?: string };
+
+    if (!token) return reply.code(401).send({ error: 'Missing signed token' });
+    const verified = verifyMediaToken(token, config.signedUrlSecret);
+    if (!verified || verified.fileId !== fileId) {
+      return reply.code(403).send({ error: 'Invalid or expired media token' });
+    }
+
+    const file = await library.getFileById(fileId);
+    if (!file) return reply.code(404).send({ error: 'File not found' });
+
+    let targetPath = file.filePath;
+    if (remux === '1' && file.format === 'mkv') {
+      targetPath = await ffmpeg.remuxToMp4(file.filePath);
+    }
+
+    const stat = await fsp.stat(targetPath);
+    const totalSize = stat.size;
+    const ext = path.extname(targetPath).toLowerCase();
+    const mime =
+      ext === '.mp4'
+        ? 'video/mp4'
+        : ext === '.webm'
+          ? 'video/webm'
+          : ext === '.mkv'
+            ? 'video/x-matroska'
+            : 'application/octet-stream';
+
+    const range = req.headers.range;
+    if (range) {
+      const match = range.match(/^bytes=(\d*)-(\d*)$/);
+      if (!match) {
+        reply.code(416);
+        reply.header('Content-Range', `bytes */${totalSize}`);
+        return reply.send({ error: 'Malformed Range header' });
+      }
+
+      const [, startStr, endStr] = match;
+      let start: number;
+      let end: number;
+
+      if (startStr === '' && endStr !== '') {
+        // Suffix byte-range: bytes=-500
+        const suffix = parseInt(endStr, 10);
+        start = Math.max(0, totalSize - suffix);
+        end = totalSize - 1;
+      } else if (startStr !== '') {
+        start = parseInt(startStr, 10);
+        end = endStr !== '' ? parseInt(endStr, 10) : totalSize - 1;
+      } else {
+        reply.code(416);
+        reply.header('Content-Range', `bytes */${totalSize}`);
+        return reply.send({ error: 'Invalid Range header' });
+      }
+
+      if (
+        Number.isNaN(start) ||
+        Number.isNaN(end) ||
+        start < 0 ||
+        start >= totalSize ||
+        end >= totalSize ||
+        start > end
+      ) {
+        reply.code(416);
+        reply.header('Content-Range', `bytes */${totalSize}`);
+        return reply.send({ error: 'Range Not Satisfiable' });
+      }
+
+      const chunkSize = end - start + 1;
+      reply.code(206);
+      reply.header('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+      reply.header('Accept-Ranges', 'bytes');
+      reply.header('Content-Length', chunkSize);
+      reply.header('Content-Type', mime);
+      return reply.send(fs.createReadStream(targetPath, { start, end }));
+    }
+
+    reply.header('Accept-Ranges', 'bytes');
+    reply.header('Content-Length', totalSize);
+    reply.header('Content-Type', mime);
+    return reply.send(fs.createReadStream(targetPath));
+  });
+
+  // -------------------- VLC Integration --------------------
+  app.get('/api/vlc/status', async (req) => {
+    const userId = await resolveUserId(req.headers.authorization);
+    const prefs = await preferences.getPreferences(userId);
+    return vlc.detect(prefs.vlcExecutablePath);
+  });
+
+  app.post('/api/vlc/launch', async (req, reply) => {
+    if (!hasValidAuthOrLoopback(req)) {
+      return reply.code(403).send({ error: 'Unauthorized VLC launch' });
+    }
+    const body = z
+      .object({
+        target: z.string().min(1),
+        startSeconds: z.number().optional(),
+        title: z.string().optional(),
+      })
+      .parse(req.body);
+    const userId = await resolveUserId(req.headers.authorization);
+    const prefs = await preferences.getPreferences(userId);
+    const folders = await library.listFolders();
+    const allowedRoots = [
+      ...config.allowedLibraryRoots,
+      config.downloadsDir,
+      ...folders.map((f) => f.path),
+    ];
+
+    try {
+      const isHttp = body.target.startsWith('http://') || body.target.startsWith('https://');
+      if (isHttp) {
+        const parsed = new URL(body.target);
+        const isSelfStream =
+          (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
+          parsed.pathname.startsWith('/api/playback/local/');
+        if (!isSelfStream) {
+          await assertSafeRemoteUrl(body.target);
+        }
+      } else if (!isPathWithinRoots(body.target, allowedRoots)) {
+        return reply.code(403).send({ error: 'File path is outside authorized library folders' });
+      }
+
+      return await vlc.launch(body.target, {
+        startSeconds: body.startSeconds,
+        title: body.title,
+        manualPath: prefs.vlcExecutablePath,
+      });
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : 'VLC launch failed' });
+    }
+  });
+
+  // -------------------- FFmpeg / MKV Inspection --------------------
+  app.post('/api/media/inspect-file', async (req, reply) => {
+    if (!hasValidAuthOrLoopback(req)) {
+      return reply.code(403).send({ error: 'Unauthorized file inspection' });
+    }
+    const { filePath } = z.object({ filePath: z.string().min(1) }).parse(req.body);
+    const folders = await library.listFolders();
+    const allowedRoots = [
+      ...config.allowedLibraryRoots,
+      config.downloadsDir,
+      ...folders.map((f) => f.path),
+    ];
+    if (!isPathWithinRoots(filePath, allowedRoots)) {
+      return reply.code(403).send({ error: 'File path is outside authorized library folders' });
+    }
+    try {
+      return await ffmpeg.probeFile(filePath);
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : 'FFprobe failed' });
+    }
+  });
+
+  // -------------------- Local Media Library --------------------
+  app.get('/api/library/folders', async () => {
+    const [folders, stats] = await Promise.all([library.listFolders(), library.getDiskStats()]);
+    return { folders, stats };
+  });
+
+  app.post('/api/library/folders', async (req, reply) => {
+    if (!hasValidAuthOrLoopback(req)) {
+      return reply.code(403).send({ error: 'Unauthorized library modification' });
+    }
+    const body = z
+      .object({
+        path: z.string().min(1),
+        label: z.string().optional(),
+        category: z.string().optional(),
+      })
+      .parse(req.body);
+    const userId = await resolveUserId(req.headers.authorization);
+    try {
+      const folder = await library.addFolder(
+        body.path,
+        body.label,
+        (body.category as ContentCategory) || 'movie',
+        userId
+      );
+      return { folder };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : 'Failed to add folder' });
+    }
+  });
+
+  app.post('/api/library/folders/:id/scan', async (req) => {
+    const { id } = req.params as { id: string };
+    return library.scanFolder(id);
+  });
+
+  app.delete('/api/library/folders/:id', async (req, reply) => {
+    if (!hasValidAuthOrLoopback(req)) {
+      return reply.code(403).send({ error: 'Unauthorized library modification' });
+    }
+    const { id } = req.params as { id: string };
+    await library.removeFolder(id);
+    return { ok: true };
+  });
+
+  app.get('/api/library/files', async () => {
+    return { files: await library.listFiles() };
+  });
+
+  // -------------------- Download Manager --------------------
+  app.get('/api/downloads', async () => {
+    return { downloads: await download.listDownloads() };
+  });
+
+  app.post('/api/downloads', async (req, reply) => {
+    const body = z
+      .object({
+        mediaId: z.string().min(1),
+        title: z.string().min(1),
+        posterUrl: z.string().optional(),
+        quality: z.string().default('original'),
+        format: z.string().default('mp4'),
+        sourceUrl: z.string().url(),
+      })
+      .parse(req.body);
+    const userId = await resolveUserId(req.headers.authorization);
+    try {
+      const job = await download.enqueueDownload({
+        userId,
+        mediaId: body.mediaId,
+        title: body.title,
+        posterUrl: body.posterUrl,
+        quality: body.quality as any,
+        format: body.format as any,
+        sourceUrl: body.sourceUrl,
+      });
+      return { download: job };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : 'Download failed' });
+    }
+  });
+
+  app.post('/api/downloads/:id/pause', async (req) => {
+    const { id } = req.params as { id: string };
+    await download.pauseDownload(id);
+    return { ok: true };
+  });
+
+  app.post('/api/downloads/:id/resume', async (req) => {
+    const { id } = req.params as { id: string };
+    await download.resumeDownload(id);
+    return { ok: true };
+  });
+
+  app.post('/api/downloads/:id/cancel', async (req) => {
+    const { id } = req.params as { id: string };
+    await download.cancelDownload(id);
+    return { ok: true };
+  });
+
+  // -------------------- Watchlist, Progress, History, Preferences --------------------
+  app.get('/api/watchlist', async (req) => {
+    const userId = await resolveUserId(req.headers.authorization);
+    return { items: await history.getWatchlist(userId) };
+  });
+
+  app.post('/api/watchlist', async (req) => {
+    const body = z
+      .object({
+        id: z.string(),
+        title: z.string(),
+        category: z.string().default('movie'),
+        posterUrl: z.string().optional(),
+        releaseYear: z.number().optional(),
+        rating: z.number().optional(),
+      })
+      .parse(req.body);
+    const userId = await resolveUserId(req.headers.authorization);
+    await history.addToWatchlist(userId, {
+      id: body.id,
+      title: body.title,
+      category: body.category as ContentCategory,
+      releaseYear: body.releaseYear,
+      rating: body.rating,
+      genres: [],
+      externalIds: {},
+      artwork: { posterOriginal: body.posterUrl, posterW500: body.posterUrl },
+      providerOrigin: 'tmdb',
+    });
+    return { ok: true };
+  });
+
+  app.delete('/api/watchlist/:mediaId', async (req) => {
+    const { mediaId } = req.params as { mediaId: string };
+    const userId = await resolveUserId(req.headers.authorization);
+    await history.removeFromWatchlist(userId, decodeURIComponent(mediaId));
+    return { ok: true };
+  });
+
+  app.get('/api/progress', async (req) => {
+    const userId = await resolveUserId(req.headers.authorization);
+    return { items: await history.getContinueWatching(userId) };
+  });
+
+  app.get('/api/progress/:mediaId', async (req) => {
+    const { mediaId } = req.params as { mediaId: string };
+    const { episodeId } = req.query as { episodeId?: string };
+    const userId = await resolveUserId(req.headers.authorization);
+    return { progress: await history.getProgressForMedia(userId, decodeURIComponent(mediaId), episodeId) };
+  });
+
+  app.post('/api/progress', async (req) => {
+    const body = z
+      .object({
+        mediaId: z.string(),
+        episodeId: z.string().optional(),
+        title: z.string(),
+        posterUrl: z.string().optional(),
+        backdropUrl: z.string().optional(),
+        positionSeconds: z.number().min(0),
+        durationSeconds: z.number().min(0),
+      })
+      .parse(req.body);
+    const userId = await resolveUserId(req.headers.authorization);
+    const item = await history.saveProgress(userId, body);
+    return { progress: item };
+  });
+
+  app.get('/api/history', async (req) => {
+    const userId = await resolveUserId(req.headers.authorization);
+    return { items: await history.getWatchHistory(userId) };
+  });
+
+  app.get('/api/preferences', async (req) => {
+    const userId = await resolveUserId(req.headers.authorization);
+    return { preferences: await preferences.getPreferences(userId) };
+  });
+
+  app.patch('/api/preferences', async (req) => {
+    const userId = await resolveUserId(req.headers.authorization);
+    const updated = await preferences.updatePreferences(userId, req.body as Record<string, unknown>);
+    if (updated.maxConcurrentDownloads) {
+      download.setMaxConcurrent(updated.maxConcurrentDownloads);
+    }
+    return { preferences: updated };
+  });
+
+  return {
+    app,
+    dbContext,
+    config,
+    services: {
+      auth,
+      preferences,
+      history,
+      metadata,
+      image,
+      search,
+      providerRegistry,
+      sourceResolver,
+      subtitle,
+      ffmpeg,
+      vlc,
+      library,
+      download,
+    },
+  };
+}

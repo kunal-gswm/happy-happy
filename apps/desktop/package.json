@@ -1,0 +1,26 @@
+{
+  "name": "@happy-happy/desktop",
+  "version": "1.0.0",
+  "description": "Happy Happy — Universal Media Streaming & Library Platform",
+  "author": "Happy Happy Team",
+  "type": "module",
+  "main": "./dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node -e \"const fs=require('fs');fs.rmSync('web-dist',{recursive:true,force:true});if(fs.existsSync('../web/dist'))fs.cpSync('../web/dist','web-dist',{recursive:true})\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsc -p tsconfig.json && electron .",
+    "package:linux": "npm run build && electron-builder --linux AppImage deb",
+    "package:win": "npm run build && electron-builder --win nsis portable",
+    "package:mac": "npm run build && electron-builder --mac dmg"
+  },
+  "dependencies": {
+    "@happy-happy/backend": "*",
+    "@happy-happy/shared": "*",
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.7.3"
+  }
+}

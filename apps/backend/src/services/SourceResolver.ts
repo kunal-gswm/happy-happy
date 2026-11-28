@@ -1,0 +1,105 @@
+import type {
+  PlayableSource,
+  ProviderDiagnostic,
+  SourceResolutionResult,
+} from '@happy-happy/shared';
+import {
+  ProviderRegistry,
+  type MediaProviderAdapter,
+  type MediaSourceQuery,
+} from './ProviderRegistry.js';
+
+const NEGATIVE_CACHE_TTL_MS = 60 * 1000;
+
+export class SourceResolver {
+  private readonly negativeCache = new Map<
+    string,
+    { result: SourceResolutionResult; expiresAt: number }
+  >();
+
+  constructor(private readonly registry: ProviderRegistry) {}
+
+  private buildCacheKey(query: MediaSourceQuery): string {
+    return `${query.mediaId}:${query.seasonNumber ?? ''}:${query.episodeNumber ?? ''}`;
+  }
+
+  private async resolveWithTimeout(
+    provider: MediaProviderAdapter,
+    query: MediaSourceQuery
+  ): Promise<{ sources: PlayableSource[]; diagnostic: ProviderDiagnostic }> {
+    const timeoutMs = provider.timeoutMs ?? 8000;
+    return Promise.race([
+      provider.resolveSources(query),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`Provider timed out after ${timeoutMs}ms`)), timeoutMs)
+      ),
+    ]);
+  }
+
+  async resolve(query: MediaSourceQuery): Promise<SourceResolutionResult> {
+    const key = this.buildCacheKey(query);
+    const cachedNeg = this.negativeCache.get(key);
+    if (cachedNeg && Date.now() < cachedNeg.expiresAt) {
+      return cachedNeg.result;
+    }
+
+    const enabled = this.registry.getEnabledProviders();
+    const results = await Promise.allSettled(
+      enabled.map((provider) => this.resolveWithTimeout(provider, query))
+    );
+
+    const sources: PlayableSource[] = [];
+    const diagnostics: ProviderDiagnostic[] = [];
+
+    results.forEach((res, idx) => {
+      const provider = enabled[idx];
+      if (res.status === 'fulfilled') {
+        sources.push(...res.value.sources);
+        diagnostics.push(res.value.diagnostic);
+      } else {
+        diagnostics.push({
+          providerId: provider.id,
+          providerName: provider.name,
+          available: false,
+          lastValidation: new Date().toISOString(),
+          failureReason: res.reason instanceof Error ? res.reason.message : 'Provider query failed',
+        });
+      }
+    });
+
+    sources.sort((a, b) => {
+      if (a.providerType === 'local' && b.providerType !== 'local') return -1;
+      if (b.providerType === 'local' && a.providerType !== 'local') return 1;
+      return b.matchConfidence - a.matchConfidence;
+    });
+
+    let fallbackRecommendation: string | undefined;
+    if (sources.length === 0) {
+      fallbackRecommendation =
+        'No authorized playable source was found in your enabled providers (Local Library, Jellyfin, Internet Archive). Add a local media folder or connect an authorized media server in Settings.';
+    } else if (sources.every((s) => s.variants.every((v) => v.requiresTranscode))) {
+      fallbackRecommendation =
+        'Available sources use MKV or non-browser codecs. Remuxing/transcoding or external VLC playback is recommended.';
+    }
+
+    const result: SourceResolutionResult = {
+      mediaId: query.mediaId,
+      canonicalTitle: query.title,
+      sources,
+      diagnostics,
+      fallbackRecommendation,
+      resolvedAt: new Date().toISOString(),
+    };
+
+    if (sources.length === 0) {
+      this.negativeCache.set(key, {
+        result,
+        expiresAt: Date.now() + NEGATIVE_CACHE_TTL_MS,
+      });
+    } else {
+      this.negativeCache.delete(key);
+    }
+
+    return result;
+  }
+}

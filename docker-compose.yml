@@ -1,0 +1,57 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: happy-happy-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-happyhappy}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-happyhappy}
+      POSTGRES_DB: ${POSTGRES_DB:-happyhappy}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-happyhappy}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: happy-happy-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      HOST: 0.0.0.0
+      DATABASE_URL: postgresql://${POSTGRES_USER:-happyhappy}:${POSTGRES_PASSWORD:-happyhappy}@postgres:5432/${POSTGRES_DB:-happyhappy}
+      JWT_SECRET: ${JWT_SECRET:-change-this-jwt-secret-in-production-min-32}
+      SIGNED_URL_SECRET: ${SIGNED_URL_SECRET:-change-this-signed-url-secret}
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      DOWNLOADS_DIR: /data/downloads
+      TEMP_PROCESSING_DIR: /data/tmp
+      IMAGE_CACHE_DIR: /data/image-cache
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080}
+    volumes:
+      - mediadata:/data
+    ports:
+      - "4000:4000"
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    container_name: happy-happy-web
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "8080:80"
+
+volumes:
+  pgdata:
+  mediadata:

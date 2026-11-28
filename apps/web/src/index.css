@@ -1,0 +1,128 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --bg-primary: #17191d;
+    --bg-secondary: #1c1f24;
+    --surface-raised: #22262c;
+    --surface-elevated: #272c33;
+    --surface-recessed: #14161a;
+    --text-primary: #f0f1f3;
+    --text-secondary: #a0a5ad;
+    --text-muted: #707782;
+    --accent: #a8b9d1;
+    --accent-secondary: #899dba;
+    --status-success: #80b89b;
+    --status-warning: #d4ad76;
+    --status-error: #ce8585;
+  }
+
+  body {
+    background-color: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: "Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    overflow-x: hidden;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #14161a;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #272c33;
+    border-radius: 4px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #353c46;
+  }
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Tactile Dark Neumorphism Utility Classes */
+.neu-raised {
+  background-color: #22262c;
+  box-shadow:
+    7px 7px 16px rgba(0, 0, 0, 0.42),
+    -5px -5px 14px rgba(255, 255, 255, 0.035);
+}
+
+.neu-raised-sm {
+  background-color: #22262c;
+  box-shadow:
+    4px 4px 10px rgba(0, 0, 0, 0.4),
+    -3px -3px 8px rgba(255, 255, 255, 0.03);
+}
+
+.neu-elevated {
+  background-color: #272c33;
+  box-shadow:
+    9px 9px 20px rgba(0, 0, 0, 0.48),
+    -6px -6px 16px rgba(255, 255, 255, 0.04);
+}
+
+.neu-recessed {
+  background-color: #14161a;
+  box-shadow:
+    inset 5px 5px 12px rgba(0, 0, 0, 0.38),
+    inset -4px -4px 10px rgba(255, 255, 255, 0.025);
+}
+
+.neu-pressed {
+  background-color: #1c1f24;
+  box-shadow:
+    inset 3px 3px 8px rgba(0, 0, 0, 0.45),
+    inset -2px -2px 6px rgba(255, 255, 255, 0.025);
+}
+
+.neu-btn {
+  background-color: #22262c;
+  color: #f0f1f3;
+  box-shadow:
+    5px 5px 12px rgba(0, 0, 0, 0.42),
+    -4px -4px 10px rgba(255, 255, 255, 0.035);
+  transition: transform 160ms ease, background-color 160ms ease, color 160ms ease;
+}
+
+.neu-btn:hover {
+  background-color: #272c33;
+}
+
+.neu-btn:active {
+  box-shadow:
+    inset 3px 3px 8px rgba(0, 0, 0, 0.45),
+    inset -2px -2px 6px rgba(255, 255, 255, 0.025);
+  transform: scale(0.985);
+}
+
+.neu-btn-accent {
+  background-color: #a8b9d1;
+  color: #14161a;
+  box-shadow:
+    6px 6px 14px rgba(0, 0, 0, 0.45),
+    -4px -4px 10px rgba(255, 255, 255, 0.06);
+  transition: transform 160ms ease, background-color 160ms ease;
+}
+
+.neu-btn-accent:hover {
+  background-color: #b7c6db;
+}
+
+.neu-btn-accent:active {
+  background-color: #899dba;
+  transform: scale(0.985);
+}

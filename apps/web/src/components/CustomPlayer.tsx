@@ -1,0 +1,540 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import Hls from 'hls.js';
+import {
+  Activity,
+  Captions,
+  Maximize,
+  Minimize,
+  Pause,
+  PictureInPicture2,
+  Play,
+  SkipBack,
+  SkipForward,
+  SlidersHorizontal,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import type { PlayableSource, QualityVariant, SubtitleTrack } from '@happy-happy/shared';
+import { BrandLogo } from './BrandLogo.js';
+
+interface CustomPlayerProps {
+  title: string;
+  source: PlayableSource;
+  initialVariant?: QualityVariant;
+  initialPositionSeconds?: number;
+  onProgress?: (positionSeconds: number, durationSeconds: number) => void;
+  onClose?: () => void;
+  onNextEpisode?: () => void;
+  onPreviousEpisode?: () => void;
+  onOpenVlc?: () => void;
+}
+
+function formatTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = Math.floor(sec % 60);
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export function CustomPlayer({
+  title,
+  source,
+  initialVariant,
+  initialPositionSeconds = 0,
+  onProgress,
+  onClose,
+  onNextEpisode,
+  onPreviousEpisode,
+  onOpenVlc,
+}: CustomPlayerProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const hlsRef = useRef<Hls | null>(null);
+  const hideTimerRef = useRef<number | null>(null);
+
+  const [activeVariant, setActiveVariant] = useState<QualityVariant>(
+    initialVariant || source.variants[0]
+  );
+  const [playing, setPlaying] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(1);
+  const [currentTime, setCurrentTime] = useState(initialPositionSeconds);
+  const [duration, setDuration] = useState(0);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showControls, setShowControls] = useState(true);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showStats, setShowStats] = useState(false);
+  const [activeSubtitle, setActiveSubtitle] = useState<SubtitleTrack | null>(
+    source.subtitles[0] ?? null
+  );
+  const [subtitleFontSize, setSubtitleFontSize] = useState(20);
+  const [subtitleDelayMs, setSubtitleDelayMs] = useState(0);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [droppedFrames, setDroppedFrames] = useState(0);
+  const [bufferedSec, setBufferedSec] = useState(0);
+
+  const resetHideTimer = useCallback(() => {
+    setShowControls(true);
+    if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+    hideTimerRef.current = window.setTimeout(() => {
+      if (playing && !showSettings) setShowControls(false);
+    }, 3000);
+  }, [playing, showSettings]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !activeVariant) return;
+
+    setPlaybackError(null);
+    if (hlsRef.current) {
+      hlsRef.current.destroy();
+      hlsRef.current = null;
+    }
+
+    const src = activeVariant.streamUrl;
+    const isHls = activeVariant.format === 'hls' || src.includes('.m3u8');
+
+    if (isHls && Hls.isSupported()) {
+      const hls = new Hls({ enableWorker: true });
+      hls.loadSource(src);
+      hls.attachMedia(video);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (initialPositionSeconds > 1) video.currentTime = initialPositionSeconds;
+        void video.play().catch(() => {});
+      });
+      hls.on(Hls.Events.ERROR, (_evt, data) => {
+        if (data.fatal) {
+          setPlaybackError(`Stream error: ${data.details}. Try switching quality or opening in VLC.`);
+        }
+      });
+      hlsRef.current = hls;
+    } else {
+      video.src = src;
+      const onLoaded = () => {
+        if (initialPositionSeconds > 1 && video.currentTime < 1) {
+          video.currentTime = initialPositionSeconds;
+        }
+        void video.play().catch(() => {});
+      };
+      video.addEventListener('loadedmetadata', onLoaded, { once: true });
+    }
+
+    return () => {
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+    };
+  }, [activeVariant, initialPositionSeconds]);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      const v = videoRef.current;
+      if (!v) return;
+      if (v.buffered.length > 0) {
+        setBufferedSec(Math.max(0, v.buffered.end(v.buffered.length - 1) - v.currentTime));
+      }
+      const quality = v.getVideoPlaybackQuality?.();
+      if (quality) setDroppedFrames(quality.droppedVideoFrames);
+
+      if (onProgress && v.duration > 0 && !v.paused) {
+        onProgress(v.currentTime, v.duration);
+      }
+    }, 5000);
+    return () => window.clearInterval(interval);
+  }, [onProgress]);
+
+  const togglePlay = useCallback(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) void v.play();
+    else v.pause();
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    if (!containerRef.current) return;
+    if (!document.fullscreenElement) {
+      await containerRef.current.requestFullscreen();
+      setIsFullscreen(true);
+    } else {
+      await document.exitFullscreen();
+      setIsFullscreen(false);
+    }
+  }, []);
+
+  const togglePiP = useCallback(async () => {
+    const v = videoRef.current;
+    if (!v || !document.pictureInPictureEnabled) return;
+    if (document.pictureInPictureElement) await document.exitPictureInPicture();
+    else await v.requestPictureInPicture();
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const v = videoRef.current;
+      if (!v) return;
+      if (['INPUT', 'SELECT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
+
+      switch (e.key.toLowerCase()) {
+        case ' ':
+        case 'k':
+          e.preventDefault();
+          togglePlay();
+          break;
+        case 'f':
+          e.preventDefault();
+          void toggleFullscreen();
+          break;
+        case 'm':
+          e.preventDefault();
+          v.muted = !v.muted;
+          setMuted(v.muted);
+          break;
+        case 'arrowleft':
+          e.preventDefault();
+          v.currentTime = Math.max(0, v.currentTime - 10);
+          break;
+        case 'arrowright':
+          e.preventDefault();
+          v.currentTime = Math.min(v.duration || 0, v.currentTime + 10);
+          break;
+        case 'arrowup':
+          e.preventDefault();
+          v.volume = Math.min(1, v.volume + 0.1);
+          setVolume(v.volume);
+          break;
+        case 'arrowdown':
+          e.preventDefault();
+          v.volume = Math.max(0, v.volume - 0.1);
+          setVolume(v.volume);
+          break;
+      }
+      resetHideTimer();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [togglePlay, toggleFullscreen, resetHideTimer]);
+
+  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+
+  return (
+    <div
+      ref={containerRef}
+      onMouseMove={resetHideTimer}
+      className="neu-raised relative flex aspect-video w-full flex-col justify-between overflow-hidden rounded-[20px] bg-[#0B0C0E] select-none"
+    >
+      <video
+        ref={videoRef}
+        className="h-full w-full object-contain"
+        onClick={togglePlay}
+        onPlay={() => setPlaying(true)}
+        onPause={() => {
+          setPlaying(false);
+          if (onProgress && videoRef.current && videoRef.current.duration > 0) {
+            onProgress(videoRef.current.currentTime, videoRef.current.duration);
+          }
+        }}
+        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+        onError={() =>
+          setPlaybackError(
+            'Browser could not decode this media format or stream. Try another quality or open in VLC.'
+          )
+        }
+      >
+        {activeSubtitle && (
+          <track
+            kind="subtitles"
+            src={activeSubtitle.url}
+            srcLang={activeSubtitle.language}
+            label={activeSubtitle.label}
+            default
+          />
+        )}
+      </video>
+
+      {/* Top Bar */}
+      <div
+        className={`absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-[#0E1013]/90 to-transparent px-5 py-4 transition-opacity duration-200 ${
+          showControls ? 'opacity-100' : 'pointer-events-none opacity-0'
+        }`}
+      >
+        <div className="flex items-center gap-3">
+          <BrandLogo variant="monochrome" size="xs" showWordmark={false} className="opacity-70" />
+          <div>
+            <h3 className="text-[15px] font-semibold text-[#F0F1F3]">{title}</h3>
+            <p className="text-[12px] text-[#A0A5AD]">
+              {source.providerName} • {activeVariant.label}
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setShowStats((s) => !s)}
+            className="neu-btn rounded-[8px] p-2 text-[#A0A5AD] hover:text-[#F0F1F3]"
+            title="Playback Statistics"
+          >
+            <Activity className="h-4 w-4" />
+          </button>
+          {onClose && (
+            <button
+              onClick={onClose}
+              className="neu-btn rounded-[8px] p-2 text-[#A0A5AD] hover:text-[#F0F1F3]"
+              title="Close Player"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Stats Overlay */}
+      {showStats && (
+        <div className="neu-raised absolute left-5 top-16 rounded-[12px] p-3.5 text-[12px] text-[#A0A5AD]">
+          <div>Resolution: {activeVariant.resolution}</div>
+          <div>Format: {activeVariant.format.toUpperCase()}</div>
+          <div>Codec: {activeVariant.videoCodec || 'auto'}</div>
+          <div>Bitrate: {activeVariant.bitrateKbps ? `${activeVariant.bitrateKbps} kbps` : 'N/A'}</div>
+          <div>Buffer ahead: {bufferedSec.toFixed(1)}s</div>
+          <div>Dropped frames: {droppedFrames}</div>
+        </div>
+      )}
+
+      {/* Playback Error */}
+      {playbackError && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0E1013]/90 p-6 text-center">
+          <p className="max-w-md text-[14px] text-[#CE8585]">{playbackError}</p>
+          <div className="mt-4 flex gap-3">
+            {onOpenVlc && (
+              <button
+                onClick={onOpenVlc}
+                className="neu-btn-accent rounded-[10px] px-4 py-2 text-[13px] font-semibold"
+              >
+                Open in VLC
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Floating Settings Panel */}
+      {showSettings && (
+        <div className="neu-elevated absolute bottom-20 right-5 z-20 w-72 rounded-[16px] p-4 text-[12px] text-[#F0F1F3]">
+          <div className="mb-3 font-semibold text-[#F0F1F3]">Playback & Subtitles</div>
+          <label className="block text-[#A0A5AD]">Quality</label>
+          <select
+            value={activeVariant.id}
+            onChange={(e) => {
+              const found = source.variants.find((v) => v.id === e.target.value);
+              if (found) setActiveVariant(found);
+            }}
+            className="neu-recessed mt-1 w-full rounded-[8px] px-2.5 py-1.5 text-[#F0F1F3]"
+          >
+            {source.variants.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.label}
+              </option>
+            ))}
+          </select>
+
+          <label className="mt-3 block text-[#A0A5AD]">Playback Speed</label>
+          <select
+            value={playbackRate}
+            onChange={(e) => {
+              const rate = Number(e.target.value);
+              setPlaybackRate(rate);
+              if (videoRef.current) videoRef.current.playbackRate = rate;
+            }}
+            className="neu-recessed mt-1 w-full rounded-[8px] px-2.5 py-1.5 text-[#F0F1F3]"
+          >
+            {[0.5, 0.75, 1, 1.25, 1.5, 2].map((r) => (
+              <option key={r} value={r}>
+                {r}x
+              </option>
+            ))}
+          </select>
+
+          {source.subtitles.length > 0 && (
+            <>
+              <label className="mt-3 block text-[#A0A5AD]">Subtitles</label>
+              <select
+                value={activeSubtitle?.id || ''}
+                onChange={(e) => {
+                  const found = source.subtitles.find((s) => s.id === e.target.value) || null;
+                  setActiveSubtitle(found);
+                }}
+                className="neu-recessed mt-1 w-full rounded-[8px] px-2.5 py-1.5 text-[#F0F1F3]"
+              >
+                <option value="">Off</option>
+                {source.subtitles.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label} ({s.language})
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+
+          <div className="mt-3 flex items-center justify-between text-[#A0A5AD]">
+            <span>Size: {subtitleFontSize}px</span>
+            <input
+              type="range"
+              min={14}
+              max={32}
+              value={subtitleFontSize}
+              onChange={(e) => setSubtitleFontSize(Number(e.target.value))}
+              className="accent-[#A8B9D1]"
+            />
+          </div>
+
+          <div className="mt-2 flex items-center justify-between text-[#A0A5AD]">
+            <span>Delay: {subtitleDelayMs}ms</span>
+            <input
+              type="range"
+              min={-2000}
+              max={2000}
+              step={100}
+              value={subtitleDelayMs}
+              onChange={(e) => setSubtitleDelayMs(Number(e.target.value))}
+              className="accent-[#A8B9D1]"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Controls */}
+      <div
+        className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0E1013]/95 via-[#0E1013]/70 to-transparent px-5 pb-4 pt-10 transition-opacity duration-200 ${
+          showControls ? 'opacity-100' : 'pointer-events-none opacity-0'
+        }`}
+      >
+        {/* Recessed Seek Bar */}
+        <div className="neu-recessed relative mb-3 h-2 w-full overflow-hidden rounded-full">
+          <div
+            className="h-full rounded-full bg-[#A8B9D1]"
+            style={{ width: `${progressPct}%` }}
+          />
+          <input
+            type="range"
+            min={0}
+            max={duration || 100}
+            value={currentTime}
+            onChange={(e) => {
+              const val = Number(e.target.value);
+              if (videoRef.current) videoRef.current.currentTime = val;
+              setCurrentTime(val);
+            }}
+            className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            {onPreviousEpisode && (
+              <button
+                onClick={onPreviousEpisode}
+                className="neu-btn rounded-[8px] p-2 text-[#A0A5AD] hover:text-[#F0F1F3]"
+                title="Previous Episode"
+              >
+                <SkipBack className="h-4 w-4" />
+              </button>
+            )}
+            <button
+              onClick={togglePlay}
+              className="neu-btn-accent rounded-[10px] p-2.5"
+              title="Play / Pause (Space)"
+            >
+              {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 fill-current" />}
+            </button>
+            {onNextEpisode && (
+              <button
+                onClick={onNextEpisode}
+                className="neu-btn rounded-[8px] p-2 text-[#A0A5AD] hover:text-[#F0F1F3]"
+                title="Next Episode"
+              >
+                <SkipForward className="h-4 w-4" />
+              </button>
+            )}
+
+            <button
+              onClick={() => {
+                if (videoRef.current) {
+                  videoRef.current.muted = !videoRef.current.muted;
+                  setMuted(videoRef.current.muted);
+                }
+              }}
+              className="neu-btn rounded-[8px] p-2 text-[#A0A5AD] hover:text-[#F0F1F3]"
+            >
+              {muted || volume === 0 ? (
+                <VolumeX className="h-4 w-4" />
+              ) : (
+                <Volume2 className="h-4 w-4" />
+              )}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={muted ? 0 : volume}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setVolume(v);
+                if (videoRef.current) {
+                  videoRef.current.volume = v;
+                  videoRef.current.muted = v === 0;
+                  setMuted(v === 0);
+                }
+              }}
+              className="hidden w-20 accent-[#A8B9D1] sm:block"
+            />
+            <span className="ml-2 text-[12px] tabular-nums text-[#A0A5AD]">
+              {formatTime(currentTime)} / {formatTime(duration)}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {source.subtitles.length > 0 && (
+              <button
+                onClick={() =>
+                  setActiveSubtitle((prev) => (prev ? null : source.subtitles[0] || null))
+                }
+                className={`neu-btn rounded-[8px] p-2 ${
+                  activeSubtitle ? 'text-[#A8B9D1]' : 'text-[#A0A5AD]'
+                }`}
+                title="Toggle Subtitles"
+              >
+                <Captions className="h-4 w-4" />
+              </button>
+            )}
+            <button
+              onClick={() => setShowSettings((s) => !s)}
+              className="neu-btn rounded-[8px] p-2 text-[#A0A5AD] hover:text-[#F0F1F3]"
+              title="Quality & Settings"
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+            </button>
+            <button
+              onClick={() => void togglePiP()}
+              className="neu-btn hidden rounded-[8px] p-2 text-[#A0A5AD] hover:text-[#F0F1F3] sm:block"
+              title="Picture in Picture"
+            >
+              <PictureInPicture2 className="h-4 w-4" />
+            </button>
+            <button
+              onClick={() => void toggleFullscreen()}
+              className="neu-btn rounded-[8px] p-2 text-[#A0A5AD] hover:text-[#F0F1F3]"
+              title="Fullscreen (F)"
+            >
+              {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 64" fill="none">
+  <rect x="9" y="12" width="10" height="40" rx="2" fill="#111317"/>
+  <path d="M23 20L41 32L23 44V20Z" fill="#7188A7"/>
+  <rect x="45" y="12" width="10" height="40" rx="2" fill="#17191D"/>
+  <text x="72" y="40" fill="#111317" font-family="'Plus Jakarta Sans', 'Inter', system-ui, sans-serif" font-size="24" font-weight="600" letter-spacing="-0.02em">Happy Happy</text>
+</svg>

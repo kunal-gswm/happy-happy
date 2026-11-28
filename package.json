@@ -1,0 +1,26 @@
+{
+  "name": "happy-happy-platform",
+  "version": "1.0.0",
+  "private": true,
+  "description": "HAPPY HAPPY — Universal Media Streaming and Library Management Platform",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:backend": "npm run dev --workspace=@happy-happy/backend",
+    "dev:web": "npm run dev --workspace=@happy-happy/web",
+    "dev:desktop": "npm run dev --workspace=@happy-happy/desktop",
+    "build": "npm run build --workspace=@happy-happy/shared && npm run build --workspace=@happy-happy/db && npm run build --workspace=@happy-happy/backend && npm run build --workspace=@happy-happy/web && npm run build --workspace=@happy-happy/desktop",
+    "build:shared": "npm run build --workspace=@happy-happy/shared",
+    "build:db": "npm run build --workspace=@happy-happy/db",
+    "build:backend": "npm run build --workspace=@happy-happy/backend",
+    "build:web": "npm run build --workspace=@happy-happy/web",
+    "build:desktop": "npm run build --workspace=@happy-happy/desktop",
+    "test": "npm run test --workspace=@happy-happy/shared && npm run test --workspace=@happy-happy/backend",
+    "typecheck": "npm run typecheck --workspace=@happy-happy/shared && npm run typecheck --workspace=@happy-happy/db && npm run typecheck --workspace=@happy-happy/backend && npm run typecheck --workspace=@happy-happy/web && npm run typecheck --workspace=@happy-happy/desktop"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
