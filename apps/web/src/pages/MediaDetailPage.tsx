@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -73,6 +73,8 @@ export function MediaDetailPage() {
       .finally(() => setResolvingSources(false));
   }, [mediaId]);
 
+  const sourcesSectionRef = useRef<HTMLElement | null>(null);
+
   const handleEpisodeSelect = async (
     seasonNum: number,
     epNum: number,
@@ -81,6 +83,7 @@ export function MediaDetailPage() {
   ) => {
     setSelectedEpisode({ season: seasonNum, episode: epNum, id: epId, title: epTitle });
     setResolvingSources(true);
+    sourcesSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     try {
       const res = await api.resolveSources(mediaId, seasonNum, epNum);
       setResolution(res);
@@ -327,7 +330,7 @@ export function MediaDetailPage() {
       </div>
 
       {/* Authorized Source Availability Panel */}
-      <section className="space-y-4">
+      <section ref={sourcesSectionRef} className="space-y-4 scroll-mt-6">
         <h2 className="text-[22px] font-semibold tracking-tight text-[#F0F1F3]">
           Authorized Sources{' '}
           {selectedEpisode ? `• S${selectedEpisode.season}E${selectedEpisode.episode}` : ''}
@@ -447,18 +450,23 @@ export function MediaDetailPage() {
                 onClick={() =>
                   void handleEpisodeSelect(ep.seasonNumber, ep.episodeNumber, ep.id, ep.title)
                 }
-                className={`flex gap-4 rounded-[16px] p-3.5 text-left transition-all ${
+                className={`group flex cursor-pointer gap-4 rounded-[16px] p-3.5 text-left transition-all ${
                   selectedEpisode?.id === ep.id
                     ? 'neu-pressed ring-1 ring-[#A8B9D1]/40'
-                    : 'neu-raised hover:bg-[#272C33]'
+                    : 'neu-raised hover:bg-[#272C33] hover:ring-1 hover:ring-[#A8B9D1]/30'
                 }`}
               >
                 {ep.stillUrl && (
-                  <img
-                    src={ep.stillUrl}
-                    alt={ep.title}
-                    className="h-22 w-36 shrink-0 rounded-[10px] bg-[#14161A] object-cover"
-                  />
+                  <div className="relative h-22 w-36 shrink-0 overflow-hidden rounded-[10px] bg-[#14161A]">
+                    <img
+                      src={ep.stillUrl}
+                      alt={ep.title}
+                      className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                    />
+                    <div className="absolute inset-0 flex items-center justify-center bg-[#0B0C0E]/50 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+                      <Play className="h-6 w-6 fill-[#F0F1F3] text-[#F0F1F3]" />
+                    </div>
+                  </div>
                 )}
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between text-[11px] font-semibold text-[#A8B9D1]">
