@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { CheckCircle2, Cpu, HardDrive, MonitorPlay, Server, XCircle } from 'lucide-react';
+import { CheckCircle2, Cpu, HardDrive, MonitorPlay, Plus, RefreshCw, Server, Trash2, XCircle } from 'lucide-react';
 import type { UserPreferences, VlcStatus } from '@happy-happy/shared';
 import { api } from '../api/client.js';
 import { pageVariants } from '../design/motion.js';
@@ -18,9 +18,19 @@ export function SettingsPage() {
   const [searchMetrics, setSearchMetrics] = useState<
     Awaited<ReturnType<typeof api.getSearchDiagnostics>>['metrics']
   >([]);
+  const [addons, setAddons] = useState<Awaited<ReturnType<typeof api.getAddons>>['addons']>([]);
+  const [addonUrl, setAddonUrl] = useState('');
+  const [addonTrustedLocal, setAddonTrustedLocal] = useState(false);
+  const [addonError, setAddonError] = useState<string | null>(null);
+  const [addonStatusMsg, setAddonStatusMsg] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+
+  const reloadAddons = async () => {
+    const res = await api.getAddons();
+    setAddons(res.addons);
+  };
 
   useEffect(() => {
     Promise.all([
@@ -30,13 +40,15 @@ export function SettingsPage() {
       api.getHealth(),
       api.getLibraryFolders(),
       api.getSearchDiagnostics(),
-    ]).then(([p, v, prov, h, lib, diag]) => {
+      api.getAddons(),
+    ]).then(([p, v, prov, h, lib, diag, addRes]) => {
       setPrefs(p.preferences);
       setVlc(v);
       setProviders(prov.providers);
       setHealth(h);
       setLibraryStats(lib.stats);
       setSearchMetrics(diag.metrics);
+      setAddons(addRes.addons);
     });
   }, []);
 
@@ -187,6 +199,155 @@ export function SettingsPage() {
 
         {showAdvanced && (
           <>
+        {/* Streaming Addons */}
+        <section className="neu-raised space-y-4 rounded-[20px] p-6 lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 text-[13px] font-semibold uppercase tracking-[0.12em] text-[#A8B9D1]">
+              <Plus className="h-4 w-4" />
+              Streaming Addons (Stremio / Streambert-Compatible)
+            </div>
+            {addonStatusMsg && (
+              <span className="text-[12px] text-[#80B89B]">{addonStatusMsg}</span>
+            )}
+          </div>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setAddonError(null);
+              setAddonStatusMsg(null);
+              if (!addonUrl.trim()) return;
+              try {
+                await api.addAddon(addonUrl.trim(), addonTrustedLocal);
+                setAddonUrl('');
+                setAddonTrustedLocal(false);
+                await reloadAddons();
+                setAddonStatusMsg('Addon added and manifest verified.');
+              } catch (err) {
+                setAddonError(err instanceof Error ? err.message : 'Failed to add addon');
+              }
+            }}
+            className="flex flex-col gap-3 sm:flex-row sm:items-center"
+          >
+            <input
+              type="url"
+              value={addonUrl}
+              onChange={(e) => setAddonUrl(e.target.value)}
+              placeholder="https://your-addon.example/manifest.json"
+              className="neu-recessed flex-1 rounded-[12px] px-3.5 py-2.5 text-[13px] text-[#F0F1F3] placeholder-[#707782] focus:outline-none"
+            />
+            <label className="flex items-center gap-2 text-[12px] text-[#A0A5AD]">
+              <input
+                type="checkbox"
+                checked={addonTrustedLocal}
+                onChange={(e) => setAddonTrustedLocal(e.target.checked)}
+                className="accent-[#A8B9D1]"
+              />
+              Trusted Self-Hosted
+            </label>
+            <button
+              type="submit"
+              className="neu-btn-accent rounded-[12px] px-4 py-2.5 text-[13px] font-semibold"
+            >
+              Add Addon
+            </button>
+          </form>
+
+          {addonError && <div className="text-[12px] text-[#CE8585]">{addonError}</div>}
+
+          {addons.length === 0 ? (
+            <div className="neu-recessed rounded-[14px] p-4 text-[13px] text-[#707782]">
+              No streaming addons configured. Add a compatible manifest URL above.
+            </div>
+          ) : (
+            <div className="divide-y divide-white/[0.04]">
+              {addons.map((a) => (
+                <div
+                  key={a.id}
+                  className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[14px] font-semibold text-[#F0F1F3]">{a.name}</span>
+                      <span className="neu-recessed rounded-[6px] px-2 py-0.5 text-[11px] text-[#A8B9D1]">
+                        v{a.manifest.version}
+                      </span>
+                      {a.trustedLocal && (
+                        <span className="neu-recessed rounded-[6px] px-2 py-0.5 text-[11px] text-[#D4AD76]">
+                          Trusted Local
+                        </span>
+                      )}
+                    </div>
+                    <div className="truncate text-[12px] text-[#707782]">{a.manifestUrl}</div>
+                    <div className="mt-1 text-[11px] text-[#A0A5AD]">
+                      Types: {a.manifest.types.join(', ')} • Resources:{' '}
+                      {a.manifest.resources
+                        .map((r) => (typeof r === 'string' ? r : r.name))
+                        .join(', ')}
+                    </div>
+                    {a.lastError && (
+                      <div className="mt-1 text-[11px] text-[#CE8585]">Error: {a.lastError}</div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await api.testAddon(a.id);
+                        setAddonStatusMsg(
+                          res.ok
+                            ? `${a.name}: Connected (${res.latencyMs}ms)`
+                            : `${a.name}: ${res.error}`
+                        );
+                        await reloadAddons();
+                      }}
+                      className="neu-btn rounded-[8px] px-2.5 py-1.5 text-[12px] text-[#A0A5AD] hover:text-[#F0F1F3]"
+                    >
+                      Test
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.refreshAddon(a.id);
+                        await reloadAddons();
+                        setAddonStatusMsg(`Refreshed ${a.name}`);
+                      }}
+                      className="neu-btn rounded-[8px] p-1.5 text-[#A0A5AD] hover:text-[#F0F1F3]"
+                      title="Refresh Manifest"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.updateAddon(a.id, { enabled: !a.enabled });
+                        await reloadAddons();
+                      }}
+                      className={`neu-btn rounded-[8px] px-2.5 py-1.5 text-[12px] ${
+                        a.enabled ? 'text-[#80B89B]' : 'text-[#707782]'
+                      }`}
+                    >
+                      {a.enabled ? 'Enabled' : 'Disabled'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.removeAddon(a.id);
+                        await reloadAddons();
+                      }}
+                      className="neu-btn rounded-[8px] p-1.5 text-[#707782] hover:text-[#CE8585]"
+                      title="Remove Addon"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
         {/* Authorized Source Providers */}
         <section className="neu-raised space-y-4 rounded-[20px] p-6 lg:col-span-2">
           <div className="flex items-center gap-2.5 text-[13px] font-semibold uppercase tracking-[0.12em] text-[#A8B9D1]">

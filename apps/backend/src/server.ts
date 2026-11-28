@@ -23,6 +23,7 @@ import { ImageService } from './services/ImageService.js';
 import { LibraryService } from './services/LibraryService.js';
 import { MetadataService } from './services/MetadataService.js';
 import { buildSourceQueryFromDetail, ProviderRegistry } from './services/ProviderRegistry.js';
+import { AddonRegistry } from './providers/addons/AddonRegistry.js';
 import { SearchService } from './services/SearchService.js';
 import { SourceResolver } from './services/SourceResolver.js';
 import { SubtitleService } from './services/SubtitleService.js';
@@ -41,6 +42,7 @@ export interface AppServerContext {
     image: ImageService;
     search: SearchService;
     providerRegistry: ProviderRegistry;
+    addonRegistry: AddonRegistry;
     sourceResolver: SourceResolver;
     subtitle: SubtitleService;
     ffmpeg: FFmpegService;
@@ -110,6 +112,8 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
   const search = new SearchService(dbContext.db, metadata);
   const providerRegistry = new ProviderRegistry(dbContext.db, config);
   await providerRegistry.syncWithDatabase();
+  const addonRegistry = new AddonRegistry(dbContext.db, providerRegistry);
+  await addonRegistry.init();
   const sourceResolver = new SourceResolver(providerRegistry);
   const subtitle = new SubtitleService();
   const ffmpeg = new FFmpegService(config.tempProcessingDir);
@@ -313,6 +317,80 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
     const { id } = req.params as { id: string };
     const { enabled } = z.object({ enabled: z.boolean() }).parse(req.body);
     await providerRegistry.setProviderEnabled(decodeURIComponent(id), enabled);
+    return { ok: true };
+  });
+
+  // -------------------- Streaming Addons (Stremio/Streambert-compatible) --------------------
+  app.get('/api/addons', async (req, reply) => {
+    if (!hasValidAuthOrLoopback(req)) {
+      return reply.code(403).send({ error: 'Unauthorized' });
+    }
+    return { addons: addonRegistry.listAddons() };
+  });
+
+  app.post('/api/addons', async (req, reply) => {
+    if (!hasValidAuthOrLoopback(req)) {
+      return reply.code(403).send({ error: 'Unauthorized' });
+    }
+    const body = z
+      .object({
+        manifestUrl: z.string().url(),
+        trustedLocal: z.boolean().optional(),
+        authHeaders: z.record(z.string()).optional(),
+      })
+      .parse(req.body);
+    try {
+      const addon = await addonRegistry.addAddon(body);
+      return { addon };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : 'Invalid addon' });
+    }
+  });
+
+  app.patch('/api/addons/:id', async (req, reply) => {
+    if (!hasValidAuthOrLoopback(req)) {
+      return reply.code(403).send({ error: 'Unauthorized' });
+    }
+    const { id } = req.params as { id: string };
+    const body = z
+      .object({
+        enabled: z.boolean().optional(),
+        priority: z.number().int().min(1).max(200).optional(),
+      })
+      .parse(req.body);
+    const decoded = decodeURIComponent(id);
+    if (body.enabled !== undefined) await addonRegistry.setEnabled(decoded, body.enabled);
+    if (body.priority !== undefined) await addonRegistry.updatePriority(decoded, body.priority);
+    return { ok: true };
+  });
+
+  app.post('/api/addons/:id/refresh', async (req, reply) => {
+    if (!hasValidAuthOrLoopback(req)) {
+      return reply.code(403).send({ error: 'Unauthorized' });
+    }
+    const { id } = req.params as { id: string };
+    try {
+      const addon = await addonRegistry.refreshManifest(decodeURIComponent(id));
+      return { addon };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : 'Refresh failed' });
+    }
+  });
+
+  app.post('/api/addons/:id/test', async (req, reply) => {
+    if (!hasValidAuthOrLoopback(req)) {
+      return reply.code(403).send({ error: 'Unauthorized' });
+    }
+    const { id } = req.params as { id: string };
+    return addonRegistry.testConnectivity(decodeURIComponent(id));
+  });
+
+  app.delete('/api/addons/:id', async (req, reply) => {
+    if (!hasValidAuthOrLoopback(req)) {
+      return reply.code(403).send({ error: 'Unauthorized' });
+    }
+    const { id } = req.params as { id: string };
+    await addonRegistry.removeAddon(decodeURIComponent(id));
     return { ok: true };
   });
 
@@ -729,6 +807,7 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
       image,
       search,
       providerRegistry,
+      addonRegistry,
       sourceResolver,
       subtitle,
       ffmpeg,

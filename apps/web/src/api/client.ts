@@ -120,6 +120,50 @@ export const api = {
       body: JSON.stringify({ enabled }),
     }),
 
+  getAddons: () =>
+    request<{
+      addons: Array<{
+        id: string;
+        name: string;
+        manifestUrl: string;
+        enabled: boolean;
+        priority: number;
+        trustedLocal: boolean;
+        hasAuth: boolean;
+        manifest: { version: string; types: string[]; resources: Array<string | { name: string }> };
+        lastCheckedAt?: string;
+        lastError?: string;
+      }>;
+    }>('/api/addons'),
+
+  addAddon: (manifestUrl: string, trustedLocal = false) =>
+    request<{ addon: unknown }>('/api/addons', {
+      method: 'POST',
+      body: JSON.stringify({ manifestUrl, trustedLocal }),
+    }),
+
+  updateAddon: (id: string, patch: { enabled?: boolean; priority?: number }) =>
+    request<{ ok: boolean }>(`/api/addons/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  refreshAddon: (id: string) =>
+    request<{ addon: unknown }>(`/api/addons/${encodeURIComponent(id)}/refresh`, {
+      method: 'POST',
+    }),
+
+  testAddon: (id: string) =>
+    request<{ ok: boolean; latencyMs: number; error?: string }>(
+      `/api/addons/${encodeURIComponent(id)}/test`,
+      { method: 'POST' }
+    ),
+
+  removeAddon: (id: string) =>
+    request<{ ok: boolean }>(`/api/addons/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
   getWatchlist: () => request<{ items: MediaSummary[] }>('/api/watchlist'),
 
   addToWatchlist: (item: MediaSummary) =>

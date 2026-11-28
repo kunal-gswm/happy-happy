@@ -559,6 +559,10 @@ export class ProviderRegistry {
     this.providers.set(provider.id, provider);
   }
 
+  unregister(id: string): void {
+    this.providers.delete(id);
+  }
+
   async syncWithDatabase(): Promise<void> {
     for (const p of this.providers.values()) {
       await this.db
