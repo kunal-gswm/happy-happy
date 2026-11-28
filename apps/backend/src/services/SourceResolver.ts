@@ -24,8 +24,13 @@ export class SourceResolver {
 
   constructor(private readonly registry: ProviderRegistry) {}
 
+  invalidate(): void {
+    this.negativeCache.clear();
+    this.positiveCache.clear();
+  }
+
   private buildCacheKey(query: MediaSourceQuery, enabledIds: string[]): string {
-    return `${query.mediaId}:${query.seasonNumber ?? ''}:${query.episodeNumber ?? ''}:${enabledIds.join(',')}`;
+    return `${query.userId ?? 'anon'}:${query.mediaId}:${query.seasonNumber ?? ''}:${query.episodeNumber ?? ''}:${enabledIds.join(',')}`;
   }
 
   private async resolveWithTimeout(

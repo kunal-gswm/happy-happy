@@ -34,11 +34,16 @@ export class AddonRegistry {
     string,
     { addon: ConfiguredAddon; authHeaders?: Record<string, string> }
   >();
+  private onInvalidate?: () => void;
 
   constructor(
     private readonly db: Database,
     private readonly providerRegistry: ProviderRegistry
   ) {}
+
+  setOnInvalidate(cb: () => void): void {
+    this.onInvalidate = cb;
+  }
 
   async init(): Promise<void> {
     const rows = await this.db
@@ -242,12 +247,16 @@ export class AddonRegistry {
 
     this.addons.set(id, { addon, authHeaders: input.authHeaders });
     this.syncAdapter(id);
+    this.streamService.invalidateAddon(id);
+    this.onInvalidate?.();
     return addon;
   }
 
   async removeAddon(id: string): Promise<void> {
     this.addons.delete(id);
     this.providerRegistry.unregister?.(id);
+    this.streamService.invalidateAddon(id);
+    this.onInvalidate?.();
     await this.db.delete(mediaProviders).where(eq(mediaProviders.id, id));
   }
 
@@ -256,6 +265,8 @@ export class AddonRegistry {
     if (!entry) throw new Error('Addon not found');
     entry.addon.enabled = enabled;
     await this.providerRegistry.setProviderEnabled(id, enabled);
+    this.streamService.invalidateAddon(id);
+    this.onInvalidate?.();
   }
 
   async updatePriority(id: string, priority: number): Promise<void> {
@@ -263,6 +274,7 @@ export class AddonRegistry {
     if (!entry) throw new Error('Addon not found');
     entry.addon.priority = priority;
     this.syncAdapter(id);
+    this.onInvalidate?.();
     await this.db.update(mediaProviders).set({ priority }).where(eq(mediaProviders.id, id));
   }
 
@@ -279,7 +291,8 @@ export class AddonRegistry {
     addon.lastCheckedAt = new Date().toISOString();
     addon.lastError = undefined;
     this.syncAdapter(id);
-    this.streamService.clearCache();
+    this.streamService.invalidateAddon(id);
+    this.onInvalidate?.();
 
     const storedCfg: StoredAddonConfig = {
       manifestUrl: addon.manifestUrl,

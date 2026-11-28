@@ -74,8 +74,16 @@ export function CustomPlayer({
   const [subtitleFontSize, setSubtitleFontSize] = useState(20);
   const [subtitleDelayMs, setSubtitleDelayMs] = useState(0);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [droppedFrames, setDroppedFrames] = useState(0);
   const [bufferedSec, setBufferedSec] = useState(0);
+
+  useEffect(() => {
+    setActiveVariant(initialVariant || source.variants[0]);
+    setActiveSubtitle(source.subtitles[0] ?? null);
+    setPlaybackError(null);
+  }, [source, initialVariant]);
 
   const resetHideTimer = useCallback(() => {
     setShowControls(true);
@@ -90,6 +98,8 @@ export function CustomPlayer({
     if (!video || !activeVariant) return;
 
     setPlaybackError(null);
+    setIsLoading(true);
+    setPlaying(false);
     if (hlsRef.current) {
       hlsRef.current.destroy();
       hlsRef.current = null;
@@ -97,24 +107,34 @@ export function CustomPlayer({
 
     const src = activeVariant.streamUrl;
     const isHls = activeVariant.format === 'hls' || src.includes('.m3u8');
+    let onLoaded: (() => void) | null = null;
+    const loadTimeout = window.setTimeout(() => {
+      setIsLoading(false);
+    }, 15000);
 
     if (isHls && Hls.isSupported()) {
       const hls = new Hls({ enableWorker: true });
       hls.loadSource(src);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        setIsLoading(false);
         if (initialPositionSeconds > 1) video.currentTime = initialPositionSeconds;
         void video.play().catch(() => {});
       });
       hls.on(Hls.Events.ERROR, (_evt, data) => {
         if (data.fatal) {
-          setPlaybackError(`Stream error: ${data.details}. Try switching quality or opening in VLC.`);
+          setIsLoading(false);
+          setPlaying(false);
+          setPlaybackError(`Stream error: ${data.details}. Try retrying, switching quality, or opening in VLC.`);
+          hls.destroy();
+          if (hlsRef.current === hls) hlsRef.current = null;
         }
       });
       hlsRef.current = hls;
     } else {
       video.src = src;
-      const onLoaded = () => {
+      onLoaded = () => {
+        setIsLoading(false);
         if (initialPositionSeconds > 1 && video.currentTime < 1) {
           video.currentTime = initialPositionSeconds;
         }
@@ -124,12 +144,19 @@ export function CustomPlayer({
     }
 
     return () => {
+      window.clearTimeout(loadTimeout);
+      if (onLoaded) {
+        video.removeEventListener('loadedmetadata', onLoaded);
+      }
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
     };
-  }, [activeVariant, initialPositionSeconds]);
+  }, [activeVariant, initialPositionSeconds, reloadNonce]);
 
   useEffect(() => {
     const interval = window.setInterval(() => {
@@ -239,15 +266,22 @@ export function CustomPlayer({
           }
         }}
         onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
-        onError={() =>
+        onLoadedMetadata={(e) => {
+          setDuration(e.currentTarget.duration);
+          setIsLoading(false);
+        }}
+        onCanPlay={() => setIsLoading(false)}
+        onError={() => {
+          setIsLoading(false);
+          setPlaying(false);
           setPlaybackError(
-            'Browser could not decode this media format or stream. Try another quality or open in VLC.'
-          )
-        }
+            'Browser could not decode this media format or stream. Try retrying, switching quality, or opening in VLC.'
+          );
+        }}
       >
         {activeSubtitle && (
           <track
+            key={activeSubtitle.id || activeSubtitle.url}
             kind="subtitles"
             src={activeSubtitle.url}
             srcLang={activeSubtitle.language}
@@ -256,6 +290,13 @@ export function CustomPlayer({
           />
         )}
       </video>
+
+      {/* Loading Indicator */}
+      {isLoading && !playbackError && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#0E1013]/40">
+          <div className="rounded-full border-2 border-[#C8B99B] border-t-transparent h-8 w-8 animate-spin" />
+        </div>
+      )}
 
       {/* Top Bar */}
       <div
@@ -309,6 +350,12 @@ export function CustomPlayer({
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0E1013]/90 p-6 text-center">
           <p className="max-w-md text-[14px] text-[#CE8585]">{playbackError}</p>
           <div className="mt-4 flex gap-3">
+            <button
+              onClick={() => setReloadNonce((n) => n + 1)}
+              className="neu-btn rounded-[10px] px-4 py-2 text-[13px] font-semibold text-[#F0F1F3]"
+            >
+              Retry
+            </button>
             {onOpenVlc && (
               <button
                 onClick={onOpenVlc}

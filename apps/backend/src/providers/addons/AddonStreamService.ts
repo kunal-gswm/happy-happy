@@ -24,6 +24,15 @@ export class AddonStreamService {
     this.cache.clear();
   }
 
+  invalidateAddon(addonId: string): void {
+    const prefix = `${addonId}:`;
+    for (const key of this.cache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.cache.delete(key);
+      }
+    }
+  }
+
   async resolveStreams(
     addon: ConfiguredAddon,
     mediaType: 'movie' | 'series',
@@ -48,7 +57,10 @@ export class AddonStreamService {
     matchedTitle: string,
     authHeaders?: Record<string, string>
   ): Promise<{ sources: PlayableSource[]; skippedReasons: string[] }> {
-    const cacheKey = `${addon.id}:${mediaType}:${externalId}`;
+    const authFingerprint = authHeaders
+      ? crypto.createHash('sha1').update(JSON.stringify(authHeaders)).digest('hex').slice(0, 8)
+      : 'noauth';
+    const cacheKey = `${addon.id}:${mediaType}:${externalId}:${authFingerprint}`;
     const cached = this.cache.get(cacheKey);
     if (cached && Date.now() < cached.expiresAt) {
       return { sources: cached.sources, skippedReasons: cached.skippedReasons };

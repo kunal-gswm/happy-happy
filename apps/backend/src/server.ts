@@ -115,6 +115,7 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
   const addonRegistry = new AddonRegistry(dbContext.db, providerRegistry);
   await addonRegistry.init();
   const sourceResolver = new SourceResolver(providerRegistry);
+  addonRegistry.setOnInvalidate(() => sourceResolver.invalidate());
   const subtitle = new SubtitleService();
   const ffmpeg = new FFmpegService(config.tempProcessingDir);
   await ffmpeg.init();
@@ -399,6 +400,7 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
     const { season, episode } = req.query as { season?: string; episode?: string };
     const decodedId = decodeURIComponent(mediaId);
 
+    const reqUserId = (req as { user?: { sub?: string } }).user?.sub;
     if (decodedId.startsWith('local:')) {
       const file = await library.getFileById(decodedId.slice('local:'.length));
       if (!file) return reply.code(404).send({ error: 'Local file not found' });
@@ -408,6 +410,7 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
         year: file.parsedYear ?? undefined,
         seasonNumber: file.seasonNumber ?? undefined,
         episodeNumber: file.episodeNumber ?? undefined,
+        userId: reqUserId,
       });
     }
 
@@ -419,7 +422,7 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
       season ? Number(season) : undefined,
       episode ? Number(episode) : undefined
     );
-    return sourceResolver.resolve(query);
+    return sourceResolver.resolve({ ...query, userId: reqUserId });
   });
 
   // -------------------- Image Cache Proxy --------------------
@@ -656,7 +659,9 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
 
   app.post('/api/library/folders/:id/scan', async (req) => {
     const { id } = req.params as { id: string };
-    return library.scanFolder(id);
+    const result = await library.scanFolder(id);
+    sourceResolver.invalidate();
+    return result;
   });
 
   app.delete('/api/library/folders/:id', async (req, reply) => {
@@ -665,6 +670,7 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
     }
     const { id } = req.params as { id: string };
     await library.removeFolder(id);
+    sourceResolver.invalidate();
     return { ok: true };
   });
 

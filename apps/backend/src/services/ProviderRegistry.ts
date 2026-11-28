@@ -25,6 +25,7 @@ export interface MediaSourceQuery {
   episodeNumber?: number;
   archiveId?: string;
   imdbId?: string;
+  userId?: string;
 }
 
 export interface MediaProviderAdapter {
