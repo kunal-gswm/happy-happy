@@ -104,33 +104,69 @@ export class MetadataService {
     trendingAnime: MediaSummary[];
     publicDomainClassics: MediaSummary[];
     topRated: MediaSummary[];
+    genreCollections: Array<{ genre: string; items: MediaSummary[] }>;
   }> {
     const cached = this.getCached<Awaited<ReturnType<MetadataService['getHomeFeeds']>>>('home_feeds');
     if (cached) return cached;
 
-    const [tmdbMovies, tvmazeShows, anilistAnime, archiveClassics] = await Promise.allSettled([
-      this.hasTmdbKey() ? this.fetchTmdbTrending('movie') : Promise.resolve([]),
-      this.fetchTvmazePopular(),
-      this.fetchAniListTrending(12),
-      this.fetchArchivePublicDomainMovies(14),
-    ]);
+    const [tmdbMovies, tvmazeShows, anilistAnime, archiveClassics, archiveSciFiNoir] =
+      await Promise.allSettled([
+        this.hasTmdbKey() ? this.fetchTmdbTrending('movie') : Promise.resolve([]),
+        this.fetchTvmazePopular(),
+        this.fetchAniListTrending(16),
+        this.fetchArchivePublicDomainMovies(14),
+        !this.hasTmdbKey() ? this.fetchArchiveCollectionMovies('sci_fi_horror OR film_noir', 12) : Promise.resolve([]),
+      ]);
 
-    const movies = tmdbMovies.status === 'fulfilled' ? tmdbMovies.value : [];
+    const tmdbList = tmdbMovies.status === 'fulfilled' ? tmdbMovies.value : [];
+    const sciFiNoirList = archiveSciFiNoir.status === 'fulfilled' ? archiveSciFiNoir.value : [];
+    const movies = tmdbList.length > 0 ? tmdbList : sciFiNoirList;
     const series = tvmazeShows.status === 'fulfilled' ? tvmazeShows.value : [];
     const anime = anilistAnime.status === 'fulfilled' ? anilistAnime.value : [];
     const classics = archiveClassics.status === 'fulfilled' ? archiveClassics.value : [];
 
-    const combined = [...movies, ...series, ...anime, ...classics];
+    const combined = deduplicateMediaResults([...movies, ...series, ...anime, ...classics]);
     const topRated = [...combined]
       .filter((i) => typeof i.rating === 'number' && i.rating > 0)
       .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0))
       .slice(0, 14);
 
+    // Build genre collections from combined catalog
+    const targetGenres = [
+      'Drama',
+      'Action',
+      'Comedy',
+      'Crime',
+      'Science-Fiction',
+      'Sci-Fi',
+      'Thriller',
+      'Adventure',
+      'Fantasy',
+    ];
+    const genreMap = new Map<string, MediaSummary[]>();
+    for (const item of combined) {
+      for (const g of item.genres) {
+        const matched = targetGenres.find((tg) => tg.toLowerCase() === g.toLowerCase());
+        if (!matched) continue;
+        const label = matched === 'Science-Fiction' ? 'Sci-Fi' : matched;
+        const list = genreMap.get(label) || [];
+        if (!list.some((x) => x.id === item.id)) {
+          list.push(item);
+          genreMap.set(label, list);
+        }
+      }
+    }
+    const genreCollections = Array.from(genreMap.entries())
+      .filter(([, list]) => list.length >= 4)
+      .sort((a, b) => b[1].length - a[1].length)
+      .slice(0, 5)
+      .map(([genre, items]) => ({ genre, items: items.slice(0, 14) }));
+
     const featured = [
-      ...(classics.slice(0, 2)),
       ...(movies.slice(0, 2)),
       ...(series.slice(0, 2)),
       ...(anime.slice(0, 2)),
+      ...(classics.slice(0, 2)),
     ].slice(0, 6);
 
     return this.setCached('home_feeds', {
@@ -140,6 +176,7 @@ export class MetadataService {
       trendingAnime: anime,
       publicDomainClassics: classics,
       topRated,
+      genreCollections,
     });
   }
 
@@ -645,12 +682,26 @@ export class MetadataService {
   // -------------------- Internet Archive Public Domain (no API key required) --------------------
   private async fetchArchivePublicDomainMovies(rows = 14): Promise<MediaSummary[]> {
     const q = 'collection:(feature_films) AND mediatype:(movies) AND format:(MPEG4 OR h.264)';
-    const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(q)}&fl[]=identifier&fl[]=title&fl[]=year&fl[]=description&fl[]=avg_rating&fl[]=subject&sort[]=downloads+desc&rows=${rows}&page=1&output=json`;
+    const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(q)}&fl[]=identifier&fl[]=title&fl[]=year&fl[]=description&fl[]=avg_rating&fl[]=subject&fl[]=licenseurl&sort[]=downloads+desc&rows=${rows}&page=1&output=json`;
     const data = await fetchJsonWithTimeout<{
       response: { docs: Array<Record<string, unknown>> };
     }>(url);
 
-    return (data.response?.docs || []).map((doc) => this.mapArchiveDoc(doc));
+    return (data.response?.docs || [])
+      .map((doc) => this.mapArchiveDoc(doc))
+      .filter((item) => !isReleaseStyleTitle(item.title));
+  }
+
+  private async fetchArchiveCollectionMovies(collectionExpr: string, rows = 12): Promise<MediaSummary[]> {
+    const q = `collection:(${collectionExpr}) AND mediatype:(movies) AND format:(MPEG4 OR h.264)`;
+    const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(q)}&fl[]=identifier&fl[]=title&fl[]=year&fl[]=description&fl[]=avg_rating&fl[]=subject&fl[]=licenseurl&sort[]=downloads+desc&rows=${rows}&page=1&output=json`;
+    const data = await fetchJsonWithTimeout<{
+      response: { docs: Array<Record<string, unknown>> };
+    }>(url, {}, 3000);
+
+    return (data.response?.docs || [])
+      .map((doc) => this.mapArchiveDoc(doc))
+      .filter((item) => !isReleaseStyleTitle(item.title));
   }
 
   private async searchArchiveMovies(query: string, rows = 8): Promise<MediaSummary[]> {

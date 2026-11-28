@@ -72,6 +72,7 @@ export const api = {
       trendingAnime: MediaSummary[];
       publicDomainClassics: MediaSummary[];
       topRated: MediaSummary[];
+      genreCollections: Array<{ genre: string; items: MediaSummary[] }>;
     }>('/api/discover/home'),
 
   search: (filters: SearchFilters, signal?: AbortSignal) => {

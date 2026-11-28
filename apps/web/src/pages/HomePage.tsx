@@ -130,14 +130,17 @@ export function HomePage() {
         </section>
       )}
 
+      <MediaRow title="Trending Movies" items={feeds.trendingMovies} />
+      <MediaRow title="Popular TV Shows" items={feeds.popularSeries} />
+      <MediaRow title="Top Rated" items={feeds.topRated} />
+      <MediaRow title="Anime Collection" items={feeds.trendingAnime} />
       <MediaRow
         title="Public Domain & Creative Commons"
         items={feeds.publicDomainClassics}
       />
-      <MediaRow title="Trending Movies" items={feeds.trendingMovies} />
-      <MediaRow title="Popular TV Shows" items={feeds.popularSeries} />
-      <MediaRow title="Anime Collection" items={feeds.trendingAnime} />
-      <MediaRow title="Top Rated" items={feeds.topRated} />
+      {feeds.genreCollections?.map((col) => (
+        <MediaRow key={col.genre} title={col.genre} items={col.items} />
+      ))}
     </motion.div>
   );
 }
