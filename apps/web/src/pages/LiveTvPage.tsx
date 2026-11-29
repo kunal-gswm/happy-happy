@@ -195,6 +195,8 @@ export function LiveTvPage() {
       setQaValue('');
       setQaEpg('');
       setShowQuickAdd(false);
+      setFilterMode('all');
+      setSelectedGroup('ALL');
       setPage(1);
       await loadGroups();
       await loadChannels();
@@ -286,20 +288,31 @@ export function LiveTvPage() {
         <div className="neu-raised rounded-[20px] p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-[15px] font-semibold text-[#F0F1F3]">Add IPTV Playlist (M3U / M3U8)</h2>
-            <button
-              type="button"
-              disabled={qaBusy}
-              onClick={() =>
-                void handleQuickImport({
-                  name: 'Free-to-Air Public News (iptv-org)',
-                  sourceType: 'url',
-                  sourceValue: 'https://iptv-org.github.io/iptv/categories/news.m3u',
-                })
-              }
-              className="neu-btn rounded-[10px] px-3 py-1.5 text-[12px] font-medium text-[#A8B9D1] hover:text-[#F0F1F3]"
-            >
-              {qaBusy ? 'Loading...' : 'Load Free-to-Air Public News (iptv-org)'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {[
+                { label: 'India TV (Free-to-Air)', url: 'https://iptv-org.github.io/iptv/countries/in.m3u' },
+                { label: 'Global News', url: 'https://iptv-org.github.io/iptv/categories/news.m3u' },
+                { label: 'Movies', url: 'https://iptv-org.github.io/iptv/categories/movies.m3u' },
+                { label: 'Sports', url: 'https://iptv-org.github.io/iptv/categories/sports.m3u' },
+                { label: 'Music', url: 'https://iptv-org.github.io/iptv/categories/music.m3u' },
+              ].map((preset) => (
+                <button
+                  key={preset.url}
+                  type="button"
+                  disabled={qaBusy}
+                  onClick={() =>
+                    void handleQuickImport({
+                      name: `${preset.label} (iptv-org)`,
+                      sourceType: 'url',
+                      sourceValue: preset.url,
+                    })
+                  }
+                  className="neu-btn rounded-[10px] px-3 py-1.5 text-[12px] font-medium text-[#A8B9D1] hover:text-[#F0F1F3]"
+                >
+                  {qaBusy ? 'Loading...' : preset.label}
+                </button>
+              ))}
+            </div>
           </div>
           <form
             onSubmit={(e) => {
@@ -390,15 +403,29 @@ export function LiveTvPage() {
               disabled={qaBusy}
               onClick={() =>
                 void handleQuickImport({
-                  name: 'Free-to-Air Public News (iptv-org)',
+                  name: 'India TV Free-to-Air (iptv-org)',
                   sourceType: 'url',
-                  sourceValue: 'https://iptv-org.github.io/iptv/categories/news.m3u',
+                  sourceValue: 'https://iptv-org.github.io/iptv/countries/in.m3u',
                 })
               }
               className="neu-btn-accent inline-flex items-center gap-2 rounded-[12px] px-5 py-2.5 text-[13px] font-semibold"
             >
               <Radio className="h-4 w-4" />
-              {qaBusy ? 'Loading Channels...' : 'Load Free-to-Air Public Channels'}
+              {qaBusy ? 'Loading Channels...' : 'Load India Channels (Free-to-Air)'}
+            </button>
+            <button
+              type="button"
+              disabled={qaBusy}
+              onClick={() =>
+                void handleQuickImport({
+                  name: 'Global News (iptv-org)',
+                  sourceType: 'url',
+                  sourceValue: 'https://iptv-org.github.io/iptv/categories/news.m3u',
+                })
+              }
+              className="neu-btn inline-flex items-center gap-2 rounded-[12px] px-5 py-2.5 text-[13px] font-medium text-[#A8B9D1]"
+            >
+              Global News
             </button>
             <button
               type="button"
