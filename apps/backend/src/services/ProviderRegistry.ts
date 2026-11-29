@@ -5,6 +5,7 @@ import { mediaFiles, mediaProviders } from '@happy-happy/db';
 import {
   computeFuzzyScore,
   type AudioCodec,
+  type ContentCategory,
   type MediaDetail,
   type PlayableSource,
   type ProviderDiagnostic,
@@ -15,12 +16,19 @@ import {
 } from '@happy-happy/shared';
 import type { AppConfig } from '../config.js';
 import { signMediaToken } from '../security/signedUrl.js';
+import {
+  evaluateArchiveCandidate,
+  evaluateTitleSimilarity,
+} from '../providers/archive/ArchiveMatcher.js';
 
 export interface MediaSourceQuery {
   mediaId: string;
   title: string;
   originalTitle?: string;
   year?: number;
+  category?: ContentCategory;
+  genres?: string[];
+  runtimeMinutes?: number;
   seasonNumber?: number;
   episodeNumber?: number;
   archiveId?: string;
@@ -193,6 +201,7 @@ export class InternetArchiveProvider implements MediaProviderAdapter {
       if (!archiveId && query.mediaId.startsWith('archive:')) {
         archiveId = query.mediaId.slice('archive:'.length);
       }
+      const isExplicitArchiveId = Boolean(archiveId);
 
       // Do not match TV episodes or anime against Archive feature_films by title alone
       const isEpisodic =
@@ -202,23 +211,107 @@ export class InternetArchiveProvider implements MediaProviderAdapter {
         query.mediaId.startsWith('anilist:') ||
         query.mediaId.startsWith('tmdb:tv:');
 
+      type ArchiveMetaPayload = {
+        metadata?: {
+          title?: string;
+          year?: string;
+          licenseurl?: string;
+          mediatype?: string;
+          subject?: string | string[];
+          description?: string;
+        };
+        files?: Array<{
+          name: string;
+          format?: string;
+          size?: string;
+          height?: string;
+          width?: string;
+          length?: string;
+        }>;
+      };
+
+      let prefetchedMeta: ArchiveMetaPayload | null = null;
+      let matchConfidence = 0.95;
+      let rejectedReasons: string[] = [];
+
       if (!archiveId && !isEpisodic) {
-        // Search Internet Archive for exact/close public-domain match
         const searchQ = `title:("${query.title.replace(/"/g, '')}") AND mediatype:(movies) AND format:(MPEG4 OR h.264)`;
-        const searchUrl = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(searchQ)}&fl[]=identifier&fl[]=title&fl[]=year&rows=3&output=json`;
+        const searchUrl = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(searchQ)}&fl[]=identifier&fl[]=title&fl[]=year&rows=8&output=json`;
         const searchRes = await fetch(searchUrl, { signal: AbortSignal.timeout(6000) });
         if (searchRes.ok) {
           const json = (await searchRes.json()) as {
             response?: { docs?: Array<{ identifier: string; title?: string; year?: string }> };
           };
           const docs = json.response?.docs || [];
-          const best = docs.find((d) => {
-            const score = computeFuzzyScore(query.title, String(d.title || ''));
-            if (score < 0.88) return false;
-            if (query.year && d.year && Math.abs(query.year - Number(d.year)) > 2) return false;
-            return true;
-          });
-          archiveId = best?.identifier;
+          for (const d of docs) {
+            const candidateTitle = String(d.title || '');
+            const titleEval = evaluateTitleSimilarity(query.title, candidateTitle);
+            const origEval = query.originalTitle
+              ? evaluateTitleSimilarity(query.originalTitle, candidateTitle)
+              : null;
+            const bestTitleEval =
+              origEval && origEval.score > titleEval.score ? origEval : titleEval;
+
+            if (bestTitleEval.outcome === 'REJECT') {
+              rejectedReasons.push(bestTitleEval.reason);
+              continue;
+            }
+            const docYear = d.year ? Number(d.year) : undefined;
+            if (query.year && docYear && Number.isFinite(docYear) && Math.abs(query.year - docYear) > 2) {
+              rejectedReasons.push(`Year mismatch (${docYear} vs ${query.year})`);
+              continue;
+            }
+
+            // Fetch full metadata to validate runtime and subjects
+            const candMetaRes = await fetch(
+              `https://archive.org/metadata/${encodeURIComponent(d.identifier)}`,
+              { signal: AbortSignal.timeout(7000) }
+            );
+            if (!candMetaRes.ok) continue;
+            const candMeta = (await candMetaRes.json()) as ArchiveMetaPayload;
+            const durations = (candMeta.files || [])
+              .filter((f) => mapArchiveFormat(f.format || '', f.name) !== 'other')
+              .map((f) => (f.length ? parseFloat(f.length) : 0))
+              .filter((n) => Number.isFinite(n) && n > 0);
+            const maxDurationSec = durations.length > 0 ? Math.max(...durations) : undefined;
+            const rawSubj = candMeta.metadata?.subject;
+            const subjects = Array.isArray(rawSubj)
+              ? rawSubj
+              : typeof rawSubj === 'string'
+                ? rawSubj.split(/[;,]/).map((s) => s.trim())
+                : [];
+            const metaYear = candMeta.metadata?.year ? Number(candMeta.metadata.year) : docYear;
+
+            const decision = evaluateArchiveCandidate(
+              {
+                title: query.title,
+                originalTitle: query.originalTitle,
+                year: query.year,
+                category: query.category,
+                genres: query.genres,
+                expectedRuntimeMinutes: query.runtimeMinutes,
+                seasonNumber: query.seasonNumber,
+                episodeNumber: query.episodeNumber,
+              },
+              {
+                identifier: d.identifier,
+                title: candMeta.metadata?.title || candidateTitle,
+                year: Number.isFinite(metaYear) ? metaYear : undefined,
+                durationSeconds: maxDurationSec,
+                mediatype: candMeta.metadata?.mediatype,
+                subjects,
+              }
+            );
+
+            if (decision.outcome === 'ACCEPT') {
+              archiveId = d.identifier;
+              prefetchedMeta = candMeta;
+              matchConfidence = decision.confidence;
+              break;
+            } else {
+              rejectedReasons.push(`${decision.outcome}: ${decision.reason}`);
+            }
+          }
         }
       }
 
@@ -230,29 +323,29 @@ export class InternetArchiveProvider implements MediaProviderAdapter {
             providerName: this.name,
             available: false,
             lastValidation: new Date().toISOString(),
-            failureReason: 'Title not available in Internet Archive public-domain catalog',
+            failureReason:
+              rejectedReasons.length > 0
+                ? `No verified Internet Archive match (${rejectedReasons[0]})`
+                : 'Title not available in Internet Archive public-domain catalog',
             latencyMs: Date.now() - start,
           },
         };
       }
 
-      const metaRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(archiveId)}`, {
-        signal: AbortSignal.timeout(7000),
-      });
-      if (!metaRes.ok) {
-        throw new Error(`Archive metadata returned HTTP ${metaRes.status}`);
+      let meta: ArchiveMetaPayload;
+      if (prefetchedMeta) {
+        meta = prefetchedMeta;
+      } else {
+        const metaRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(archiveId)}`, {
+          signal: AbortSignal.timeout(7000),
+        });
+        if (!metaRes.ok) {
+          throw new Error(`Archive metadata returned HTTP ${metaRes.status}`);
+        }
+        meta = (await metaRes.json()) as ArchiveMetaPayload;
       }
-      const meta = (await metaRes.json()) as {
-        metadata?: { title?: string; licenseurl?: string };
-        files?: Array<{
-          name: string;
-          format?: string;
-          size?: string;
-          height?: string;
-          width?: string;
-          length?: string;
-        }>;
-      };
+      void isExplicitArchiveId;
+      void matchConfidence;
 
       const files = meta.files || [];
       const variants: QualityVariant[] = [];
@@ -629,6 +722,9 @@ export function buildSourceQueryFromDetail(
     title: detail.title,
     originalTitle: detail.originalTitle,
     year: detail.releaseYear,
+    category: detail.category,
+    genres: detail.genres,
+    runtimeMinutes: detail.runtimeMinutes,
     seasonNumber,
     episodeNumber,
     archiveId: detail.externalIds.archiveId,
