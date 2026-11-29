@@ -423,4 +423,49 @@ export const api = {
       `/api/iptv/channels/${encodeURIComponent(id)}/play`,
       { method: 'POST' }
     ),
+
+  // -------------------- Streaming Engine Sessions & Health --------------------
+  createStreamingSession: (payload: {
+    mediaId: string;
+    episodeId?: string;
+    title: string;
+    providerId: string;
+    providerName: string;
+    variantId: string;
+    format: string;
+    resolution: string;
+    streamUrl: string;
+    subtitles?: Array<{ id: string; language: string; label: string; format: string; url: string }>;
+  }) =>
+    request<{
+      session: {
+        id: string;
+        mode: 'native' | 'embed';
+        playbackUrl: string;
+        subtitles: Array<{ id: string; language: string; label: string; format: 'srt' | 'vtt' | 'ass'; url: string }>;
+        expiresAt: string;
+      };
+    }>('/api/streaming/sessions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  endStreamingSession: (id: string) =>
+    request<{ ok: boolean }>(`/api/streaming/sessions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  getStreamingHealth: () =>
+    request<{
+      providers: Array<{
+        providerId: string;
+        providerName: string;
+        enabled: boolean;
+        healthy: boolean;
+        lastLatencyMs?: number;
+        consecutiveFailures: number;
+        lastError?: string;
+      }>;
+      activeSessions: number;
+    }>('/api/streaming/health'),
 };

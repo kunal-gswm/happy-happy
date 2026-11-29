@@ -25,6 +25,12 @@ import { MetadataService } from './services/MetadataService.js';
 import { buildSourceQueryFromDetail, ProviderRegistry } from './services/ProviderRegistry.js';
 import { AddonRegistry } from './providers/addons/AddonRegistry.js';
 import { IptvProvider } from './providers/iptv/IptvProvider.js';
+import { StreamingHealthService } from './providers/streaming/StreamingHealthService.js';
+import { StreamingPlaybackService } from './providers/streaming/StreamingPlaybackService.js';
+import { StreamingProviderRegistry } from './providers/streaming/StreamingProviderRegistry.js';
+import { StreamingSessionManager } from './providers/streaming/StreamingSessionManager.js';
+import { StreamingSourceResolver } from './providers/streaming/StreamingSourceResolver.js';
+import { StreamingSubtitleService } from './providers/streaming/StreamingSubtitleService.js';
 import { SearchService } from './services/SearchService.js';
 import { SourceResolver } from './services/SourceResolver.js';
 import { SubtitleService } from './services/SubtitleService.js';
@@ -45,6 +51,11 @@ export interface AppServerContext {
     providerRegistry: ProviderRegistry;
     addonRegistry: AddonRegistry;
     iptv: IptvProvider;
+    streamingRegistry: StreamingProviderRegistry;
+    streamingResolver: StreamingSourceResolver;
+    streamingSessions: StreamingSessionManager;
+    streamingPlayback: StreamingPlaybackService;
+    streamingHealth: StreamingHealthService;
     sourceResolver: SourceResolver;
     subtitle: SubtitleService;
     ffmpeg: FFmpegService;
@@ -120,6 +131,13 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
   const sourceResolver = new SourceResolver(providerRegistry);
   addonRegistry.setOnInvalidate(() => sourceResolver.invalidate());
   const subtitle = new SubtitleService();
+  const streamingHealth = new StreamingHealthService();
+  const streamingRegistry = new StreamingProviderRegistry(providerRegistry);
+  await streamingRegistry.initAll();
+  const streamingResolver = new StreamingSourceResolver(streamingRegistry, streamingHealth);
+  const streamingSubtitle = new StreamingSubtitleService(subtitle);
+  const streamingSessions = new StreamingSessionManager();
+  const streamingPlayback = new StreamingPlaybackService(streamingSessions, streamingSubtitle);
   const ffmpeg = new FFmpegService(config.tempProcessingDir);
   await ffmpeg.init();
   const vlc = new VLCIntegrationService(config.vlcPath);
@@ -1053,6 +1071,103 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
     }
   });
 
+  // -------------------- Streaming Engine Sessions & Health --------------------
+  app.get('/api/streaming/providers', async () => {
+    return { providers: streamingRegistry.listSettings() };
+  });
+
+  app.patch('/api/streaming/providers/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const body = z
+      .object({
+        enabled: z.boolean().optional(),
+        timeoutMs: z.number().int().min(500).max(30000).optional(),
+        maxRetries: z.number().int().min(0).max(3).optional(),
+      })
+      .parse(req.body);
+    await streamingRegistry.updateProvider(decodeURIComponent(id), body);
+    sourceResolver.invalidate();
+    return { ok: true };
+  });
+
+  app.get('/api/streaming/health', async () => {
+    const providers = await streamingHealth.checkAll(streamingRegistry.getAllProviders());
+    return { providers, activeSessions: streamingSessions.getActiveCount() };
+  });
+
+  app.post('/api/streaming/sessions', async (req, reply) => {
+    const body = z
+      .object({
+        mediaId: z.string().min(1),
+        episodeId: z.string().optional(),
+        title: z.string().min(1),
+        providerId: z.string().min(1),
+        providerName: z.string().min(1),
+        variantId: z.string().min(1),
+        format: z.enum(['mp4', 'mkv', 'webm', 'hls', 'dash', 'other']),
+        resolution: z.enum(['2160p', '1440p', '1080p', '720p', '576p', '480p', 'original']),
+        streamUrl: z.string().min(1),
+        subtitles: z
+          .array(
+            z.object({
+              id: z.string(),
+              language: z.string(),
+              label: z.string(),
+              format: z.enum(['srt', 'vtt', 'ass']),
+              url: z.string(),
+            })
+          )
+          .optional(),
+        modeOverride: z.enum(['native', 'embed']).optional(),
+      })
+      .parse(req.body);
+
+    try {
+      const addons = await addonRegistry.listAddons();
+      const matchedAddon = addons.find((a) => a.id === body.providerId);
+      const trustedLocal = Boolean(matchedAddon?.enabled && matchedAddon?.trustedLocal);
+
+      const session = await streamingPlayback.createPlaybackSession({
+        ...body,
+        trustedLocal,
+      });
+      return { session };
+    } catch (err) {
+      return reply
+        .code(400)
+        .send({ error: err instanceof Error ? err.message : 'Failed to create playback session' });
+    }
+  });
+
+  app.delete('/api/streaming/sessions/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const ended = streamingSessions.endSession(decodeURIComponent(id));
+    return { ok: ended };
+  });
+
+  app.get('/api/streaming/sessions/:id/stream', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const { url } = req.query as { url?: string };
+    try {
+      const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+      const proxied = await streamingPlayback.proxySessionStream(
+        decodeURIComponent(id),
+        url,
+        rangeHeader
+      );
+      reply.code(proxied.status);
+      reply.header('Content-Type', proxied.contentType);
+      for (const [k, v] of Object.entries(proxied.headers)) {
+        reply.header(k, v);
+      }
+      return reply.send(proxied.body);
+    } catch (err) {
+      return reply
+        .code(400)
+        .send({ error: err instanceof Error ? err.message : 'Session stream failed' });
+    }
+  });
+
   return {
     app,
     dbContext,
@@ -1067,6 +1182,11 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
       providerRegistry,
       addonRegistry,
       iptv,
+      streamingRegistry,
+      streamingResolver,
+      streamingSessions,
+      streamingPlayback,
+      streamingHealth,
       sourceResolver,
       subtitle,
       ffmpeg,

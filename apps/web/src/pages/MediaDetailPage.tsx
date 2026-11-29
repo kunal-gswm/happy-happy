@@ -46,6 +46,8 @@ export function MediaDetailPage() {
     source: PlayableSource;
     variant: QualityVariant;
     resumeSeconds: number;
+    sessionId?: string;
+    mode?: 'native' | 'embed';
   } | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
@@ -104,12 +106,82 @@ export function MediaDetailPage() {
   };
 
   const handlePlayInternal = async (source: PlayableSource, variant: QualityVariant) => {
+    if (activePlayer?.sessionId) {
+      void api.endStreamingSession(activePlayer.sessionId).catch(() => {});
+    }
     const prog = await api.getMediaProgress(mediaId, selectedEpisode?.id);
+    let sessionId: string | undefined;
+    let mode: 'native' | 'embed' = 'native';
+    let effectiveVariant = variant;
+    let effectiveSource = source;
+
+    try {
+      const { session } = await api.createStreamingSession({
+        mediaId,
+        episodeId: selectedEpisode?.id,
+        title: detail?.title || source.title,
+        providerId: source.providerId,
+        providerName: source.providerName,
+        variantId: variant.id,
+        format: variant.format,
+        resolution: variant.resolution,
+        streamUrl: variant.streamUrl,
+        subtitles: source.subtitles,
+      });
+      sessionId = session.id;
+      mode = session.mode;
+      effectiveVariant = { ...variant, streamUrl: session.playbackUrl };
+      effectiveSource = {
+        ...source,
+        subtitles: session.subtitles,
+        variants: source.variants.map((v) =>
+          v.id === variant.id ? { ...v, streamUrl: session.playbackUrl } : v
+        ),
+      };
+    } catch {
+      // Fallback to direct source when session proxy is not needed
+    }
+
     setActivePlayer({
-      source,
-      variant,
+      source: effectiveSource,
+      variant: effectiveVariant,
       resumeSeconds: prog.progress?.positionSeconds ?? 0,
+      sessionId,
+      mode,
     });
+  };
+
+  const closeActivePlayer = () => {
+    if (activePlayer?.sessionId) {
+      void api.endStreamingSession(activePlayer.sessionId).catch(() => {});
+    }
+    setActivePlayer(null);
+  };
+
+  const handleStepEpisode = async (offset: number) => {
+    if (!selectedEpisode || !detail?.seasons) return;
+    const seasonObj = detail.seasons.find((s) => s.seasonNumber === selectedEpisode.season);
+    if (!seasonObj) return;
+    const idx = seasonObj.episodes.findIndex((e) => e.id === selectedEpisode.id);
+    if (idx < 0) return;
+    const target = seasonObj.episodes[idx + offset];
+    if (!target) return;
+    setSelectedEpisode({
+      season: target.seasonNumber,
+      episode: target.episodeNumber,
+      id: target.id,
+      title: target.title,
+    });
+    setResolvingSources(true);
+    try {
+      const res = await api.resolveSources(mediaId, target.seasonNumber, target.episodeNumber);
+      setResolution(res);
+      if (res.sources[0]?.variants[0]) {
+        await handlePlayInternal(res.sources[0], res.sources[0].variants[0]);
+      }
+    } finally {
+      setResolvingSources(false);
+    }
   };
 
   const handleOpenVlc = async (source: PlayableSource, variant: QualityVariant) => {
@@ -179,7 +251,28 @@ export function MediaDetailPage() {
         </div>
       )}
 
-      {activePlayer && (
+      {activePlayer && activePlayer.mode === 'embed' ? (
+        <div className="neu-raised overflow-hidden rounded-[20px] bg-[#0B0C0E]">
+          <div className="flex items-center justify-between px-5 py-3">
+            <div className="text-[14px] font-semibold text-[#F0F1F3]">
+              {detail.title} • {activePlayer.source.providerName} (Isolated Embed)
+            </div>
+            <button
+              onClick={closeActivePlayer}
+              className="neu-btn rounded-[8px] px-3 py-1.5 text-[12px] text-[#A0A5AD] hover:text-[#F0F1F3]"
+            >
+              Close
+            </button>
+          </div>
+          <iframe
+            src={activePlayer.variant.streamUrl}
+            title={detail.title}
+            sandbox="allow-scripts allow-same-origin"
+            className="aspect-video w-full border-0"
+            allowFullScreen
+          />
+        </div>
+      ) : activePlayer ? (
         <CustomPlayer
           title={
             selectedEpisode
@@ -189,7 +282,9 @@ export function MediaDetailPage() {
           source={activePlayer.source}
           initialVariant={activePlayer.variant}
           initialPositionSeconds={activePlayer.resumeSeconds}
-          onClose={() => setActivePlayer(null)}
+          onClose={closeActivePlayer}
+          onPreviousEpisode={selectedEpisode ? () => void handleStepEpisode(-1) : undefined}
+          onNextEpisode={selectedEpisode ? () => void handleStepEpisode(1) : undefined}
           onOpenVlc={() => handleOpenVlc(activePlayer.source, activePlayer.variant)}
           onProgress={(pos, dur) => {
             void api.saveProgress({
@@ -203,7 +298,7 @@ export function MediaDetailPage() {
             });
           }}
         />
-      )}
+      ) : null}
 
       {/* Cinematic Hero */}
       <div className="neu-raised relative overflow-hidden rounded-[24px] bg-[#1C1F24]">
