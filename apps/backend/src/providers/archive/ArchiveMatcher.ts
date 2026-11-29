@@ -69,7 +69,6 @@ const DISQUALIFYING_EXTRA_TOKENS = new Set([
   '4',
   '5',
   'documentary',
-  'diabetes',
 ]);
 
 const LEADING_ARTICLES = new Set(['the', 'a', 'an']);

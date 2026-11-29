@@ -99,6 +99,13 @@ test('ArchiveMatcher: Punctuation, whitespace, Unicode, alternate titles, year m
     { identifier: 'empty', title: '   ' }
   );
   assert.equal(emptyRes.outcome, 'REJECT');
+
+  // Movie vs TV episode mismatch -> REJECT
+  const tvVsClip = evaluateArchiveCandidate(
+    { title: 'Sherlock Holmes', category: 'series', seasonNumber: 1, episodeNumber: 1 },
+    { identifier: 'sh-clip', title: 'Sherlock Holmes', durationSeconds: 120 }
+  );
+  assert.equal(tvVsClip.outcome, 'REJECT');
 });
 
 test('InternetArchiveProvider live API: rejects Dishoom false-positive and accepts Night of the Living Dead', async () => {
