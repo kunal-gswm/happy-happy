@@ -49,10 +49,15 @@ export function parseM3U(content: string, baseUrl?: string): ParsedM3UResult {
 
     if (line.startsWith('#EXTM3U')) {
       const headerAttrs = parseAttributes(line.slice('#EXTM3U'.length));
-      const candidateEpg = headerAttrs['url-tvg'] || headerAttrs['x-tvg-url'];
-      if (candidateEpg) {
-        const validEpg = isAllowedStreamUrl(candidateEpg, baseUrl);
-        if (validEpg) epgUrl = validEpg;
+      const candidateEpgRaw = headerAttrs['url-tvg'] || headerAttrs['x-tvg-url'];
+      if (candidateEpgRaw) {
+        for (const part of candidateEpgRaw.split(',')) {
+          const validEpg = isAllowedStreamUrl(part.trim(), baseUrl);
+          if (validEpg) {
+            epgUrl = validEpg;
+            break;
+          }
+        }
       }
       continue;
     }

@@ -141,6 +141,22 @@ export class ChannelService {
       .where(eq(iptvChannels.id, id));
   }
 
+  async getChannelProxyContext(
+    id: string
+  ): Promise<{ trustedLocal: boolean; authHeaders?: Record<string, string> } | null> {
+    const chRows = await this.db.select().from(iptvChannels).where(eq(iptvChannels.id, id));
+    if (!chRows[0]) return null;
+    const plRows = await this.db
+      .select()
+      .from(iptvPlaylists)
+      .where(eq(iptvPlaylists.id, chRows[0].playlistId));
+    if (!plRows[0] || !plRows[0].enabled) return null;
+    return {
+      trustedLocal: Boolean(plRows[0].trustedLocal),
+      authHeaders: plRows[0].authHeadersJson ?? undefined,
+    };
+  }
+
   async buildPlayableSource(id: string): Promise<PlayableSource> {
     const ch = await this.getChannelById(id);
     if (!ch) throw new Error('Channel not found');
@@ -158,6 +174,9 @@ export class ChannelService {
     }
 
     const effectiveFormat = format === 'other' ? 'hls' : format;
+    const proxiedStreamUrl = `/api/iptv/stream-proxy?channelId=${encodeURIComponent(
+      ch.id
+    )}&url=${encodeURIComponent(safeUrl.toString())}`;
 
     return {
       id: `iptv-src-${ch.id}`,
@@ -174,7 +193,7 @@ export class ChannelService {
           label: 'Live Stream',
           resolution: 'original',
           format: effectiveFormat,
-          streamUrl: safeUrl.toString(),
+          streamUrl: proxiedStreamUrl,
           isDownloadable: false,
           supportsRange: false,
           requiresTranscode: false,

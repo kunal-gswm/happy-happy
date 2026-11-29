@@ -44,6 +44,15 @@ export function LiveTvPage() {
   } | null>(null);
   const [playError, setPlayError] = useState<string | null>(null);
 
+  const [showQuickAdd, setShowQuickAdd] = useState(false);
+  const [qaName, setQaName] = useState('');
+  const [qaType, setQaType] = useState<'url' | 'file'>('url');
+  const [qaValue, setQaValue] = useState('');
+  const [qaEpg, setQaEpg] = useState('');
+  const [qaTrusted, setQaTrusted] = useState(false);
+  const [qaBusy, setQaBusy] = useState(false);
+  const [qaError, setQaError] = useState<string | null>(null);
+
   const abortRef = useRef<AbortController | null>(null);
   const LIMIT = 50;
 
@@ -171,6 +180,31 @@ export function LiveTvPage() {
     void handlePlayChannel(channels[nextIdx]!);
   };
 
+  const handleQuickImport = async (opts: {
+    name?: string;
+    sourceType: 'url' | 'file';
+    sourceValue: string;
+    epgUrl?: string;
+    trustedLocal?: boolean;
+  }) => {
+    setQaBusy(true);
+    setQaError(null);
+    try {
+      await api.addIptvPlaylist(opts);
+      setQaName('');
+      setQaValue('');
+      setQaEpg('');
+      setShowQuickAdd(false);
+      setPage(1);
+      await loadGroups();
+      await loadChannels();
+    } catch (err) {
+      setQaError(err instanceof Error ? err.message : 'Failed to load playlist');
+    } finally {
+      setQaBusy(false);
+    }
+  };
+
   const totalPages = Math.max(1, Math.ceil(total / LIMIT));
   const nowMs = Date.now();
 
@@ -193,19 +227,25 @@ export function LiveTvPage() {
         </div>
         <div className="flex items-center gap-2.5">
           <button
+            onClick={() => setShowQuickAdd((v) => !v)}
+            className="neu-btn-accent flex items-center gap-2 rounded-[12px] px-4 py-2 text-[13px] font-semibold"
+          >
+            + Add Playlist
+          </button>
+          <button
             onClick={() => void handleRefreshPlaylists()}
             disabled={refreshing}
             className="neu-btn flex items-center gap-2 rounded-[12px] px-4 py-2 text-[13px] font-medium text-[#F0F1F3]"
           >
             <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
-            Refresh Playlists
+            Refresh
           </button>
           <Link
             to="/settings"
             className="neu-btn flex items-center gap-2 rounded-[12px] px-4 py-2 text-[13px] font-medium text-[#A8B9D1]"
           >
             <Settings className="h-4 w-4" />
-            Manage IPTV & EPG
+            Settings
           </Link>
         </div>
       </div>
@@ -242,23 +282,131 @@ export function LiveTvPage() {
         </div>
       )}
 
+      {showQuickAdd && (
+        <div className="neu-raised rounded-[20px] p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-[15px] font-semibold text-[#F0F1F3]">Add IPTV Playlist (M3U / M3U8)</h2>
+            <button
+              type="button"
+              disabled={qaBusy}
+              onClick={() =>
+                void handleQuickImport({
+                  name: 'Free-to-Air Public News (iptv-org)',
+                  sourceType: 'url',
+                  sourceValue: 'https://iptv-org.github.io/iptv/categories/news.m3u',
+                })
+              }
+              className="neu-btn rounded-[10px] px-3 py-1.5 text-[12px] font-medium text-[#A8B9D1] hover:text-[#F0F1F3]"
+            >
+              {qaBusy ? 'Loading...' : 'Load Free-to-Air Public News (iptv-org)'}
+            </button>
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleQuickImport({
+                name: qaName || undefined,
+                sourceType: qaType,
+                sourceValue: qaValue,
+                epgUrl: qaEpg || undefined,
+                trustedLocal: qaTrusted,
+              });
+            }}
+            className="grid grid-cols-1 gap-3 md:grid-cols-12"
+          >
+            <input
+              type="text"
+              value={qaName}
+              onChange={(e) => setQaName(e.target.value)}
+              placeholder="Name (optional)"
+              className="neu-recessed rounded-[12px] px-3.5 py-2 text-[13px] text-[#F0F1F3] placeholder:text-[#707782] focus:outline-none md:col-span-3"
+            />
+            <select
+              value={qaType}
+              onChange={(e) => setQaType(e.target.value as 'url' | 'file')}
+              className="neu-recessed rounded-[12px] px-3 py-2 text-[13px] text-[#F0F1F3] focus:outline-none md:col-span-2"
+            >
+              <option value="url">URL</option>
+              <option value="file">Local File</option>
+            </select>
+            <input
+              type="text"
+              value={qaValue}
+              onChange={(e) => setQaValue(e.target.value)}
+              placeholder={qaType === 'url' ? 'https://example.com/playlist.m3u8' : 'D:\\Media\\channels.m3u'}
+              required
+              className="neu-recessed rounded-[12px] px-3.5 py-2 text-[13px] text-[#F0F1F3] placeholder:text-[#707782] focus:outline-none md:col-span-4"
+            />
+            <input
+              type="text"
+              value={qaEpg}
+              onChange={(e) => setQaEpg(e.target.value)}
+              placeholder="Optional XMLTV EPG URL"
+              className="neu-recessed rounded-[12px] px-3.5 py-2 text-[13px] text-[#F0F1F3] placeholder:text-[#707782] focus:outline-none md:col-span-3"
+            />
+            <label className="flex items-center gap-2 text-[12px] text-[#A0A5AD] md:col-span-6">
+              <input
+                type="checkbox"
+                checked={qaTrusted}
+                onChange={(e) => setQaTrusted(e.target.checked)}
+                className="accent-[#A8B9D1]"
+              />
+              Trusted Self-Hosted (allow local/LAN URLs)
+            </label>
+            <div className="flex justify-end gap-2 md:col-span-6">
+              <button
+                type="button"
+                onClick={() => setShowQuickAdd(false)}
+                className="neu-btn rounded-[10px] px-4 py-2 text-[12px] text-[#A0A5AD]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={qaBusy}
+                className="neu-btn-accent rounded-[10px] px-4 py-2 text-[12px] font-semibold"
+              >
+                {qaBusy ? 'Importing...' : 'Import Playlist'}
+              </button>
+            </div>
+          </form>
+          {qaError && <div className="text-[12px] text-[#CE8585]">{qaError}</div>}
+        </div>
+      )}
+
       {/* Three-Panel IPTV Workspace */}
       {total === 0 && !loading && groups.length === 0 ? (
-        <div className="neu-raised rounded-[20px] p-10 text-center space-y-3">
+        <div className="neu-raised rounded-[20px] p-10 text-center space-y-4">
           <Tv className="mx-auto h-10 w-10 text-[#A8B9D1]" />
           <h2 className="text-[18px] font-semibold text-[#F0F1F3]">No IPTV Playlists Configured</h2>
           <p className="mx-auto max-w-md text-[13px] text-[#A0A5AD]">
-            Add your own M3U/M3U8 playlist URL or local file and optional XMLTV EPG source in
-            Settings to start watching Live TV.
+            Add your own M3U/M3U8 playlist URL or local file, or load the open-source free-to-air
+            public news channels to start watching immediately.
           </p>
-          <div className="pt-2">
-            <Link
-              to="/settings"
+          {qaError && <div className="text-[12px] text-[#CE8585]">{qaError}</div>}
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              disabled={qaBusy}
+              onClick={() =>
+                void handleQuickImport({
+                  name: 'Free-to-Air Public News (iptv-org)',
+                  sourceType: 'url',
+                  sourceValue: 'https://iptv-org.github.io/iptv/categories/news.m3u',
+                })
+              }
               className="neu-btn-accent inline-flex items-center gap-2 rounded-[12px] px-5 py-2.5 text-[13px] font-semibold"
             >
-              <Settings className="h-4 w-4" />
-              Configure IPTV in Settings
-            </Link>
+              <Radio className="h-4 w-4" />
+              {qaBusy ? 'Loading Channels...' : 'Load Free-to-Air Public Channels'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowQuickAdd(true)}
+              className="neu-btn inline-flex items-center gap-2 rounded-[12px] px-5 py-2.5 text-[13px] font-medium text-[#F0F1F3]"
+            >
+              Add Custom M3U / EPG
+            </button>
           </div>
         </div>
       ) : (

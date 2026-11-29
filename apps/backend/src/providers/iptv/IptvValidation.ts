@@ -1,5 +1,6 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { AddonValidationService } from '../addons/AddonValidationService.js';
 
 const MAX_IPTV_TEXT_BYTES = 15 * 1024 * 1024; // 15 MB cap for large M3U/XMLTV files
@@ -52,11 +53,13 @@ export class IptvValidationService {
         throw new Error('IPTV response exceeds 15MB size limit');
       }
 
-      const text = await res.text();
-      if (Buffer.byteLength(text, 'utf8') > MAX_IPTV_TEXT_BYTES) {
+      const rawBuf = Buffer.from(await res.arrayBuffer());
+      const isGzip = rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b;
+      const decodedBuf = isGzip ? zlib.gunzipSync(rawBuf, { maxOutputLength: MAX_IPTV_TEXT_BYTES }) : rawBuf;
+      if (decodedBuf.length > MAX_IPTV_TEXT_BYTES) {
         throw new Error('IPTV response exceeds 15MB size limit');
       }
-      return text;
+      return decodedBuf.toString('utf8');
     }
 
     throw new Error('IPTV source exceeded maximum redirect hops');

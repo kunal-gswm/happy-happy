@@ -966,6 +966,93 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
     }
   });
 
+  app.get('/api/iptv/stream-proxy', async (req, reply) => {
+    const { channelId, url } = req.query as { channelId?: string; url?: string };
+    if (!channelId || !url) return reply.code(400).send({ error: 'Missing channelId or url' });
+
+    const proxyCtx = await iptv.channelService.getChannelProxyContext(channelId);
+    if (!proxyCtx) return reply.code(404).send({ error: 'Channel or enabled playlist not found' });
+
+    try {
+      let currentUrl = await iptv.validator.validateUrl(url, proxyCtx.trustedLocal);
+      let upstream: Response | null = null;
+
+      for (let hop = 0; hop <= 3; hop++) {
+        const res = await fetch(currentUrl.toString(), {
+          headers: {
+            'User-Agent': 'HappyHappy-IPTV/1.0',
+            ...(proxyCtx.authHeaders || {}),
+          },
+          redirect: 'manual',
+          signal: AbortSignal.timeout(12000),
+        });
+        if (res.status >= 300 && res.status < 400) {
+          const loc = res.headers.get('location');
+          if (!loc || hop === 3) {
+            return reply.code(502).send({ error: 'Invalid or excessive upstream redirects' });
+          }
+          currentUrl = await iptv.validator.validateUrl(
+            new URL(loc, currentUrl).toString(),
+            proxyCtx.trustedLocal
+          );
+          continue;
+        }
+        upstream = res;
+        break;
+      }
+
+      if (!upstream || !upstream.ok) {
+        return reply.code(upstream?.status || 502).send({ error: `Upstream HTTP ${upstream?.status || 502}` });
+      }
+
+      const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+      const isPlaylist =
+        currentUrl.pathname.toLowerCase().endsWith('.m3u8') ||
+        contentType.toLowerCase().includes('mpegurl');
+
+      if (isPlaylist) {
+        const text = await upstream.text();
+        const rewritten = text
+          .split(/\r?\n/)
+          .map((line) => {
+            const trimmed = line.trim();
+            if (!trimmed) return line;
+            if (trimmed.startsWith('#')) {
+              return line.replace(/URI="([^"]+)"/gi, (_m, uri) => {
+                try {
+                  const abs = new URL(uri, currentUrl).toString();
+                  return `URI="/api/iptv/stream-proxy?channelId=${encodeURIComponent(
+                    channelId
+                  )}&url=${encodeURIComponent(abs)}"`;
+                } catch {
+                  return `URI="${uri}"`;
+                }
+              });
+            }
+            try {
+              const abs = new URL(trimmed, currentUrl).toString();
+              return `/api/iptv/stream-proxy?channelId=${encodeURIComponent(
+                channelId
+              )}&url=${encodeURIComponent(abs)}`;
+            } catch {
+              return line;
+            }
+          })
+          .join('\n');
+        reply.header('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        reply.header('Cache-Control', 'no-store');
+        return reply.send(rewritten);
+      }
+
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      reply.header('Content-Type', contentType);
+      reply.header('Cache-Control', 'no-store');
+      return reply.send(buf);
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : 'Stream proxy failed' });
+    }
+  });
+
   return {
     app,
     dbContext,
