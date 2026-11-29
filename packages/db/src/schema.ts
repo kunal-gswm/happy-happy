@@ -361,3 +361,87 @@ export const playbackSessions = pgTable('playback_sessions', {
   startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
   endedAt: timestamp('ended_at', { withTimezone: true }),
 });
+
+// -------------------- IPTV & EPG --------------------
+
+export const iptvPlaylists = pgTable('iptv_playlists', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  sourceType: text('source_type').notNull().default('url'), // 'url' | 'file'
+  sourceValue: text('source_value').notNull(),
+  authHeadersJson: jsonb('auth_headers_json').$type<Record<string, string>>(),
+  epgUrl: text('epg_url'),
+  trustedLocal: boolean('trusted_local').notNull().default(false),
+  enabled: boolean('enabled').notNull().default(true),
+  channelCount: integer('channel_count').notNull().default(0),
+  lastRefreshedAt: timestamp('last_refreshed_at', { withTimezone: true }),
+  lastError: text('last_error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const iptvChannels = pgTable(
+  'iptv_channels',
+  {
+    id: text('id').primaryKey(),
+    playlistId: text('playlist_id')
+      .notNull()
+      .references(() => iptvPlaylists.id, { onDelete: 'cascade' }),
+    tvgId: text('tvg_id'),
+    tvgName: text('tvg_name'),
+    name: text('name').notNull(),
+    logoUrl: text('logo_url'),
+    groupTitle: text('group_title').notNull().default('Uncategorized'),
+    language: text('language'),
+    country: text('country'),
+    streamUrl: text('stream_url').notNull(),
+    catchupMode: text('catchup_mode'),
+    catchupSource: text('catchup_source'),
+    catchupDays: integer('catchup_days'),
+    isFavorite: boolean('is_favorite').notNull().default(false),
+    lastWatchedAt: timestamp('last_watched_at', { withTimezone: true }),
+    sortOrder: integer('sort_order').notNull().default(0),
+  },
+  (table) => [
+    index('iptv_channels_playlist_idx').on(table.playlistId),
+    index('iptv_channels_group_idx').on(table.groupTitle),
+    index('iptv_channels_tvg_idx').on(table.tvgId),
+    index('iptv_channels_name_idx').on(table.name),
+  ]
+);
+
+export const epgSources = pgTable('epg_sources', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  sourceType: text('source_type').notNull().default('url'), // 'url' | 'file'
+  sourceValue: text('source_value').notNull(),
+  trustedLocal: boolean('trusted_local').notNull().default(false),
+  enabled: boolean('enabled').notNull().default(true),
+  channelCount: integer('channel_count').notNull().default(0),
+  programCount: integer('program_count').notNull().default(0),
+  lastRefreshedAt: timestamp('last_refreshed_at', { withTimezone: true }),
+  lastError: text('last_error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const epgPrograms = pgTable(
+  'epg_programs',
+  {
+    id: text('id').primaryKey(),
+    epgSourceId: text('epg_source_id')
+      .notNull()
+      .references(() => epgSources.id, { onDelete: 'cascade' }),
+    channelId: text('channel_id').notNull(),
+    channelName: text('channel_name'),
+    title: text('title').notNull(),
+    description: text('description'),
+    category: text('category'),
+    startTime: timestamp('start_time', { withTimezone: true }).notNull(),
+    endTime: timestamp('end_time', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    index('epg_programs_source_idx').on(table.epgSourceId),
+    index('epg_programs_channel_time_idx').on(table.channelId, table.startTime, table.endTime),
+  ]
+);

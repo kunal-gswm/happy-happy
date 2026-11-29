@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { CheckCircle2, Cpu, HardDrive, MonitorPlay, Plus, RefreshCw, Server, Trash2, XCircle } from 'lucide-react';
-import type { UserPreferences, VlcStatus } from '@happy-happy/shared';
+import { CheckCircle2, Cpu, HardDrive, MonitorPlay, Plus, Radio, RefreshCw, Server, Trash2, XCircle } from 'lucide-react';
+import type { EpgSourceDto, IptvPlaylistDto, UserPreferences, VlcStatus } from '@happy-happy/shared';
 import { api } from '../api/client.js';
 import { pageVariants } from '../design/motion.js';
 
@@ -23,13 +23,38 @@ export function SettingsPage() {
   const [addonTrustedLocal, setAddonTrustedLocal] = useState(false);
   const [addonError, setAddonError] = useState<string | null>(null);
   const [addonStatusMsg, setAddonStatusMsg] = useState<string | null>(null);
+
+  const [playlists, setPlaylists] = useState<IptvPlaylistDto[]>([]);
+  const [plName, setPlName] = useState('');
+  const [plType, setPlType] = useState<'url' | 'file'>('url');
+  const [plValue, setPlValue] = useState('');
+  const [plEpgUrl, setPlEpgUrl] = useState('');
+  const [plTrustedLocal, setPlTrustedLocal] = useState(false);
+  const [plMsg, setPlMsg] = useState<string | null>(null);
+  const [plErr, setPlErr] = useState<string | null>(null);
+
+  const [epgSources, setEpgSources] = useState<EpgSourceDto[]>([]);
+  const [epgName, setEpgName] = useState('');
+  const [epgType, setEpgType] = useState<'url' | 'file'>('url');
+  const [epgValue, setEpgValue] = useState('');
+  const [epgTrustedLocal, setEpgTrustedLocal] = useState(false);
+  const [epgMsg, setEpgMsg] = useState<string | null>(null);
+  const [epgErr, setEpgErr] = useState<string | null>(null);
+
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
   const reloadAddons = async () => {
-    const res = await api.getAddons();
+    const [res, prov] = await Promise.all([api.getAddons(), api.getProviders()]);
     setAddons(res.addons);
+    setProviders(prov.providers);
+  };
+
+  const reloadIptv = async () => {
+    const [plRes, epgRes] = await Promise.all([api.getIptvPlaylists(), api.getEpgSources()]);
+    setPlaylists(plRes.playlists);
+    setEpgSources(epgRes.sources);
   };
 
   useEffect(() => {
@@ -41,7 +66,9 @@ export function SettingsPage() {
       api.getLibraryFolders(),
       api.getSearchDiagnostics(),
       api.getAddons(),
-    ]).then(([p, v, prov, h, lib, diag, addRes]) => {
+      api.getIptvPlaylists(),
+      api.getEpgSources(),
+    ]).then(([p, v, prov, h, lib, diag, addRes, plRes, epgRes]) => {
       setPrefs(p.preferences);
       setVlc(v);
       setProviders(prov.providers);
@@ -49,6 +76,8 @@ export function SettingsPage() {
       setLibraryStats(lib.stats);
       setSearchMetrics(diag.metrics);
       setAddons(addRes.addons);
+      setPlaylists(plRes.playlists);
+      setEpgSources(epgRes.sources);
     });
   }, []);
 
@@ -338,6 +367,287 @@ export function SettingsPage() {
                       }}
                       className="neu-btn rounded-[8px] p-1.5 text-[#707782] hover:text-[#CE8585]"
                       title="Remove Addon"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* IPTV Playlists */}
+        <section className="neu-raised space-y-4 rounded-[20px] p-6 lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 text-[13px] font-semibold uppercase tracking-[0.12em] text-[#A8B9D1]">
+              <Radio className="h-4 w-4" />
+              IPTV Playlists (M3U / M3U8)
+            </div>
+            {plMsg && <span className="text-[12px] text-[#80B89B]">{plMsg}</span>}
+          </div>
+          <p className="text-[13px] text-[#A0A5AD]">
+            Add your own authorized M3U/M3U8 playlist URL or local file path for Live TV.
+          </p>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setPlErr(null);
+              setPlMsg(null);
+              try {
+                const res = await api.addIptvPlaylist({
+                  name: plName || undefined,
+                  sourceType: plType,
+                  sourceValue: plValue,
+                  epgUrl: plEpgUrl || undefined,
+                  trustedLocal: plTrustedLocal,
+                });
+                setPlName('');
+                setPlValue('');
+                setPlEpgUrl('');
+                setPlMsg(`Loaded ${res.playlist.channelCount} channels from ${res.playlist.name}`);
+                await reloadIptv();
+              } catch (err) {
+                setPlErr(err instanceof Error ? err.message : 'Failed to add playlist');
+              }
+            }}
+            className="grid grid-cols-1 gap-3 md:grid-cols-12"
+          >
+            <input
+              type="text"
+              value={plName}
+              onChange={(e) => setPlName(e.target.value)}
+              placeholder="Playlist name (optional)"
+              className="neu-recessed rounded-[12px] px-3.5 py-2.5 text-[13px] text-[#F0F1F3] placeholder:text-[#707782] focus:outline-none md:col-span-3"
+            />
+            <select
+              value={plType}
+              onChange={(e) => setPlType(e.target.value as 'url' | 'file')}
+              className="neu-recessed rounded-[12px] px-3 py-2.5 text-[13px] text-[#F0F1F3] focus:outline-none md:col-span-2"
+            >
+              <option value="url">URL</option>
+              <option value="file">Local File</option>
+            </select>
+            <input
+              type="text"
+              value={plValue}
+              onChange={(e) => setPlValue(e.target.value)}
+              placeholder={plType === 'url' ? 'https://example.com/playlist.m3u8' : 'D:\\Media\\channels.m3u'}
+              required
+              className="neu-recessed rounded-[12px] px-3.5 py-2.5 text-[13px] text-[#F0F1F3] placeholder:text-[#707782] focus:outline-none md:col-span-4"
+            />
+            <input
+              type="text"
+              value={plEpgUrl}
+              onChange={(e) => setPlEpgUrl(e.target.value)}
+              placeholder="Optional XMLTV EPG URL"
+              className="neu-recessed rounded-[12px] px-3.5 py-2.5 text-[13px] text-[#F0F1F3] placeholder:text-[#707782] focus:outline-none md:col-span-3"
+            />
+            <label className="flex items-center gap-2 text-[12px] text-[#A0A5AD] md:col-span-6">
+              <input
+                type="checkbox"
+                checked={plTrustedLocal}
+                onChange={(e) => setPlTrustedLocal(e.target.checked)}
+                className="accent-[#A8B9D1]"
+              />
+              Trusted Self-Hosted (allow local/LAN URLs)
+            </label>
+            <div className="flex justify-end md:col-span-6">
+              <button type="submit" className="neu-btn-accent rounded-[12px] px-5 py-2 text-[13px] font-semibold">
+                Add Playlist
+              </button>
+            </div>
+          </form>
+
+          {plErr && <div className="text-[12px] text-[#CE8585]">{plErr}</div>}
+
+          {playlists.length === 0 ? (
+            <div className="neu-recessed rounded-[14px] p-4 text-[13px] text-[#707782]">
+              No IPTV playlists configured yet.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {playlists.map((pl) => (
+                <div key={pl.id} className="neu-recessed flex flex-wrap items-center justify-between gap-3 rounded-[14px] p-4">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[14px] font-semibold text-[#F0F1F3]">{pl.name}</span>
+                      <span className="rounded-[6px] bg-[#23272E] px-2 py-0.5 text-[11px] text-[#A8B9D1]">
+                        {pl.channelCount} channels
+                      </span>
+                      {pl.trustedLocal && (
+                        <span className="rounded-[6px] bg-[#C8B99B]/15 px-2 py-0.5 text-[11px] text-[#C8B99B]">
+                          Trusted Local
+                        </span>
+                      )}
+                    </div>
+                    <div className="truncate text-[12px] text-[#707782]">{pl.sourceValue}</div>
+                    {pl.lastError && <div className="text-[12px] text-[#CE8585]">Error: {pl.lastError}</div>}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.refreshIptvPlaylist(pl.id);
+                        await reloadIptv();
+                        setPlMsg(`Refreshed ${pl.name}`);
+                      }}
+                      className="neu-btn rounded-[8px] p-1.5 text-[#A0A5AD] hover:text-[#F0F1F3]"
+                      title="Refresh Playlist"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.setIptvPlaylistEnabled(pl.id, !pl.enabled);
+                        await reloadIptv();
+                      }}
+                      className={`neu-btn rounded-[8px] px-2.5 py-1.5 text-[12px] ${
+                        pl.enabled ? 'text-[#80B89B]' : 'text-[#707782]'
+                      }`}
+                    >
+                      {pl.enabled ? 'Enabled' : 'Disabled'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.removeIptvPlaylist(pl.id);
+                        await reloadIptv();
+                      }}
+                      className="neu-btn rounded-[8px] p-1.5 text-[#707782] hover:text-[#CE8585]"
+                      title="Remove Playlist"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* EPG Sources */}
+        <section className="neu-raised space-y-4 rounded-[20px] p-6 lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 text-[13px] font-semibold uppercase tracking-[0.12em] text-[#A8B9D1]">
+              <Server className="h-4 w-4" />
+              EPG Sources (XMLTV)
+            </div>
+            {epgMsg && <span className="text-[12px] text-[#80B89B]">{epgMsg}</span>}
+          </div>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setEpgErr(null);
+              setEpgMsg(null);
+              try {
+                const res = await api.addEpgSource({
+                  name: epgName || undefined,
+                  sourceType: epgType,
+                  sourceValue: epgValue,
+                  trustedLocal: epgTrustedLocal,
+                });
+                setEpgName('');
+                setEpgValue('');
+                setEpgMsg(`Loaded ${res.source.programCount} programs (${res.source.channelCount} channels)`);
+                await reloadIptv();
+              } catch (err) {
+                setEpgErr(err instanceof Error ? err.message : 'Failed to add EPG source');
+              }
+            }}
+            className="grid grid-cols-1 gap-3 md:grid-cols-12"
+          >
+            <input
+              type="text"
+              value={epgName}
+              onChange={(e) => setEpgName(e.target.value)}
+              placeholder="EPG name (optional)"
+              className="neu-recessed rounded-[12px] px-3.5 py-2.5 text-[13px] text-[#F0F1F3] placeholder:text-[#707782] focus:outline-none md:col-span-3"
+            />
+            <select
+              value={epgType}
+              onChange={(e) => setEpgType(e.target.value as 'url' | 'file')}
+              className="neu-recessed rounded-[12px] px-3 py-2.5 text-[13px] text-[#F0F1F3] focus:outline-none md:col-span-2"
+            >
+              <option value="url">URL</option>
+              <option value="file">Local File</option>
+            </select>
+            <input
+              type="text"
+              value={epgValue}
+              onChange={(e) => setEpgValue(e.target.value)}
+              placeholder={epgType === 'url' ? 'https://example.com/epg.xml' : 'D:\\Media\\epg.xml'}
+              required
+              className="neu-recessed rounded-[12px] px-3.5 py-2.5 text-[13px] text-[#F0F1F3] placeholder:text-[#707782] focus:outline-none md:col-span-7"
+            />
+            <label className="flex items-center gap-2 text-[12px] text-[#A0A5AD] md:col-span-6">
+              <input
+                type="checkbox"
+                checked={epgTrustedLocal}
+                onChange={(e) => setEpgTrustedLocal(e.target.checked)}
+                className="accent-[#A8B9D1]"
+              />
+              Trusted Self-Hosted (allow local/LAN URLs)
+            </label>
+            <div className="flex justify-end md:col-span-6">
+              <button type="submit" className="neu-btn-accent rounded-[12px] px-5 py-2 text-[13px] font-semibold">
+                Add EPG Source
+              </button>
+            </div>
+          </form>
+
+          {epgErr && <div className="text-[12px] text-[#CE8585]">{epgErr}</div>}
+
+          {epgSources.length > 0 && (
+            <div className="space-y-2.5">
+              {epgSources.map((src) => (
+                <div key={src.id} className="neu-recessed flex flex-wrap items-center justify-between gap-3 rounded-[14px] p-4">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[14px] font-semibold text-[#F0F1F3]">{src.name}</span>
+                      <span className="rounded-[6px] bg-[#23272E] px-2 py-0.5 text-[11px] text-[#A8B9D1]">
+                        {src.programCount} programs
+                      </span>
+                    </div>
+                    <div className="truncate text-[12px] text-[#707782]">{src.sourceValue}</div>
+                    {src.lastError && <div className="text-[12px] text-[#CE8585]">Error: {src.lastError}</div>}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.refreshEpgSource(src.id);
+                        await reloadIptv();
+                        setEpgMsg(`Refreshed ${src.name}`);
+                      }}
+                      className="neu-btn rounded-[8px] p-1.5 text-[#A0A5AD] hover:text-[#F0F1F3]"
+                      title="Refresh EPG"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.setEpgSourceEnabled(src.id, !src.enabled);
+                        await reloadIptv();
+                      }}
+                      className={`neu-btn rounded-[8px] px-2.5 py-1.5 text-[12px] ${
+                        src.enabled ? 'text-[#80B89B]' : 'text-[#707782]'
+                      }`}
+                    >
+                      {src.enabled ? 'Enabled' : 'Disabled'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.removeEpgSource(src.id);
+                        await reloadIptv();
+                      }}
+                      className="neu-btn rounded-[8px] p-1.5 text-[#707782] hover:text-[#CE8585]"
+                      title="Remove EPG Source"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>

@@ -283,6 +283,74 @@ const MIGRATION_STATEMENTS: string[] = [
     started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     ended_at TIMESTAMPTZ
   );`,
+
+  `CREATE TABLE IF NOT EXISTS iptv_playlists (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    source_type TEXT NOT NULL DEFAULT 'url',
+    source_value TEXT NOT NULL,
+    auth_headers_json JSONB,
+    epg_url TEXT,
+    trusted_local BOOLEAN NOT NULL DEFAULT FALSE,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    channel_count INTEGER NOT NULL DEFAULT 0,
+    last_refreshed_at TIMESTAMPTZ,
+    last_error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS iptv_channels (
+    id TEXT PRIMARY KEY,
+    playlist_id TEXT NOT NULL REFERENCES iptv_playlists(id) ON DELETE CASCADE,
+    tvg_id TEXT,
+    tvg_name TEXT,
+    name TEXT NOT NULL,
+    logo_url TEXT,
+    group_title TEXT NOT NULL DEFAULT 'Uncategorized',
+    language TEXT,
+    country TEXT,
+    stream_url TEXT NOT NULL,
+    catchup_mode TEXT,
+    catchup_source TEXT,
+    catchup_days INTEGER,
+    is_favorite BOOLEAN NOT NULL DEFAULT FALSE,
+    last_watched_at TIMESTAMPTZ,
+    sort_order INTEGER NOT NULL DEFAULT 0
+  );`,
+  `CREATE INDEX IF NOT EXISTS iptv_channels_playlist_idx ON iptv_channels(playlist_id);`,
+  `CREATE INDEX IF NOT EXISTS iptv_channels_group_idx ON iptv_channels(group_title);`,
+  `CREATE INDEX IF NOT EXISTS iptv_channels_tvg_idx ON iptv_channels(tvg_id);`,
+  `CREATE INDEX IF NOT EXISTS iptv_channels_name_idx ON iptv_channels(name);`,
+
+  `CREATE TABLE IF NOT EXISTS epg_sources (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    source_type TEXT NOT NULL DEFAULT 'url',
+    source_value TEXT NOT NULL,
+    trusted_local BOOLEAN NOT NULL DEFAULT FALSE,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    channel_count INTEGER NOT NULL DEFAULT 0,
+    program_count INTEGER NOT NULL DEFAULT 0,
+    last_refreshed_at TIMESTAMPTZ,
+    last_error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS epg_programs (
+    id TEXT PRIMARY KEY,
+    epg_source_id TEXT NOT NULL REFERENCES epg_sources(id) ON DELETE CASCADE,
+    channel_id TEXT NOT NULL,
+    channel_name TEXT,
+    title TEXT NOT NULL,
+    description TEXT,
+    category TEXT,
+    start_time TIMESTAMPTZ NOT NULL,
+    end_time TIMESTAMPTZ NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS epg_programs_source_idx ON epg_programs(epg_source_id);`,
+  `CREATE INDEX IF NOT EXISTS epg_programs_channel_time_idx ON epg_programs(channel_id, start_time, end_time);`,
 ];
 
 export async function runMigrations(executor: SqlExecutor): Promise<void> {

@@ -179,6 +179,7 @@ export interface PlayableSource {
   available: boolean;
   isVlcCompatible: boolean;
   localFilePath?: string;
+  isLive?: boolean;
 }
 
 export interface ProviderDiagnostic {
@@ -318,4 +319,65 @@ export interface UserPreferences {
   maxConcurrentDownloads: number;
   reducedMotion: boolean;
   vlcExecutablePath?: string;
+}
+
+// -------------------- IPTV & EPG Types --------------------
+
+export interface IptvPlaylistDto {
+  id: string;
+  name: string;
+  sourceType: 'url' | 'file';
+  sourceValue: string;
+  epgUrl?: string;
+  trustedLocal: boolean;
+  enabled: boolean;
+  hasAuth: boolean;
+  channelCount: number;
+  lastRefreshedAt?: string;
+  lastError?: string;
+}
+
+export interface EpgProgramDto {
+  id: string;
+  epgSourceId: string;
+  channelId: string;
+  channelName?: string;
+  title: string;
+  description?: string;
+  category?: string;
+  startTime: string;
+  endTime: string;
+}
+
+export interface IptvChannelDto {
+  id: string;
+  playlistId: string;
+  tvgId?: string;
+  tvgName?: string;
+  name: string;
+  logoUrl?: string;
+  groupTitle: string;
+  language?: string;
+  country?: string;
+  streamUrl: string;
+  catchupMode?: string;
+  catchupSource?: string;
+  catchupDays?: number;
+  isFavorite: boolean;
+  lastWatchedAt?: string;
+  currentProgram?: EpgProgramDto | null;
+  nextProgram?: EpgProgramDto | null;
+}
+
+export interface EpgSourceDto {
+  id: string;
+  name: string;
+  sourceType: 'url' | 'file';
+  sourceValue: string;
+  trustedLocal: boolean;
+  enabled: boolean;
+  channelCount: number;
+  programCount: number;
+  lastRefreshedAt?: string;
+  lastError?: string;
 }

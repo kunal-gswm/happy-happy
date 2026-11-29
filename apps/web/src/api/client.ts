@@ -1,9 +1,14 @@
 import type {
   DownloadJob,
+  EpgProgramDto,
+  EpgSourceDto,
+  IptvChannelDto,
+  IptvPlaylistDto,
   LocalLibraryFolder,
   LocalMediaFile,
   MediaDetail,
   MediaSummary,
+  PlayableSource,
   SearchFilters,
   SourceResolutionResult,
   UserPreferences,
@@ -311,5 +316,111 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ email, username, password }),
       }
+    ),
+
+  // -------------------- IPTV & EPG --------------------
+  getIptvPlaylists: () => request<{ playlists: IptvPlaylistDto[] }>('/api/iptv/playlists'),
+
+  addIptvPlaylist: (payload: {
+    name?: string;
+    sourceType: 'url' | 'file';
+    sourceValue: string;
+    epgUrl?: string;
+    trustedLocal?: boolean;
+    authHeaders?: Record<string, string>;
+  }) =>
+    request<{ playlist: IptvPlaylistDto }>('/api/iptv/playlists', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  refreshIptvPlaylist: (id: string) =>
+    request<{ playlist: IptvPlaylistDto }>(`/api/iptv/playlists/${encodeURIComponent(id)}/refresh`, {
+      method: 'POST',
+    }),
+
+  setIptvPlaylistEnabled: (id: string, enabled: boolean) =>
+    request<{ ok: boolean }>(`/api/iptv/playlists/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    }),
+
+  removeIptvPlaylist: (id: string) =>
+    request<{ ok: boolean }>(`/api/iptv/playlists/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  getEpgSources: () => request<{ sources: EpgSourceDto[] }>('/api/iptv/epg'),
+
+  addEpgSource: (payload: {
+    name?: string;
+    sourceType: 'url' | 'file';
+    sourceValue: string;
+    trustedLocal?: boolean;
+  }) =>
+    request<{ source: EpgSourceDto }>('/api/iptv/epg', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  refreshEpgSource: (id: string) =>
+    request<{ source: EpgSourceDto }>(`/api/iptv/epg/${encodeURIComponent(id)}/refresh`, {
+      method: 'POST',
+    }),
+
+  setEpgSourceEnabled: (id: string, enabled: boolean) =>
+    request<{ ok: boolean }>(`/api/iptv/epg/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    }),
+
+  removeEpgSource: (id: string) =>
+    request<{ ok: boolean }>(`/api/iptv/epg/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  getIptvGroups: () =>
+    request<{ groups: Array<{ name: string; count: number }> }>('/api/iptv/groups'),
+
+  getIptvChannels: (
+    opts: {
+      group?: string;
+      search?: string;
+      favoritesOnly?: boolean;
+      recentOnly?: boolean;
+      playlistId?: string;
+      page?: number;
+      limit?: number;
+    } = {},
+    signal?: AbortSignal
+  ) => {
+    const params = new URLSearchParams();
+    if (opts.group) params.set('group', opts.group);
+    if (opts.search) params.set('search', opts.search);
+    if (opts.favoritesOnly) params.set('favoritesOnly', 'true');
+    if (opts.recentOnly) params.set('recentOnly', 'true');
+    if (opts.playlistId) params.set('playlistId', opts.playlistId);
+    if (opts.page) params.set('page', String(opts.page));
+    if (opts.limit) params.set('limit', String(opts.limit));
+    return request<{ items: IptvChannelDto[]; total: number; page: number; limit: number }>(
+      `/api/iptv/channels?${params.toString()}`,
+      { signal }
+    );
+  },
+
+  getChannelEpg: (id: string) =>
+    request<{ channel: IptvChannelDto; schedule: EpgProgramDto[] }>(
+      `/api/iptv/channels/${encodeURIComponent(id)}/epg`
+    ),
+
+  toggleChannelFavorite: (id: string) =>
+    request<{ isFavorite: boolean }>(`/api/iptv/channels/${encodeURIComponent(id)}/favorite`, {
+      method: 'POST',
+    }),
+
+  playIptvChannel: (id: string) =>
+    request<{ channel: IptvChannelDto; source: PlayableSource }>(
+      `/api/iptv/channels/${encodeURIComponent(id)}/play`,
+      { method: 'POST' }
     ),
 };

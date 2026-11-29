@@ -28,6 +28,8 @@ interface CustomPlayerProps {
   onNextEpisode?: () => void;
   onPreviousEpisode?: () => void;
   onOpenVlc?: () => void;
+  channelLogoUrl?: string;
+  subtitleText?: string;
 }
 
 function formatTime(sec: number): string {
@@ -49,7 +51,10 @@ export function CustomPlayer({
   onNextEpisode,
   onPreviousEpisode,
   onOpenVlc,
+  channelLogoUrl,
+  subtitleText,
 }: CustomPlayerProps) {
+  const isLive = Boolean(source.isLive);
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
@@ -113,12 +118,22 @@ export function CustomPlayer({
     }, 15000);
 
     if (isHls && Hls.isSupported()) {
-      const hls = new Hls({ enableWorker: true });
+      const hls = new Hls({
+        enableWorker: true,
+        ...(isLive
+          ? {
+              liveSyncDurationCount: 3,
+              liveMaxLatencyDurationCount: 6,
+              manifestLoadingMaxRetry: 3,
+              fragLoadingMaxRetry: 3,
+            }
+          : {}),
+      });
       hls.loadSource(src);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         setIsLoading(false);
-        if (initialPositionSeconds > 1) video.currentTime = initialPositionSeconds;
+        if (!isLive && initialPositionSeconds > 1) video.currentTime = initialPositionSeconds;
         void video.play().catch(() => {});
       });
       hls.on(Hls.Events.ERROR, (_evt, data) => {
@@ -305,11 +320,26 @@ export function CustomPlayer({
         }`}
       >
         <div className="flex items-center gap-3">
-          <BrandLogo variant="monochrome" size="xs" showWordmark={false} className="opacity-70" />
+          {channelLogoUrl ? (
+            <img
+              src={channelLogoUrl}
+              alt={title}
+              className="h-8 w-8 rounded-[6px] bg-[#14161A] object-contain p-0.5"
+            />
+          ) : (
+            <BrandLogo variant="monochrome" size="xs" showWordmark={false} className="opacity-70" />
+          )}
           <div>
-            <h3 className="text-[15px] font-semibold text-[#F0F1F3]">{title}</h3>
+            <div className="flex items-center gap-2">
+              <h3 className="text-[15px] font-semibold text-[#F0F1F3]">{title}</h3>
+              {isLive && (
+                <span className="rounded-[6px] bg-[#CE8585]/20 px-2 py-0.5 text-[10px] font-bold tracking-wider text-[#CE8585] uppercase">
+                  LIVE
+                </span>
+              )}
+            </div>
             <p className="text-[12px] text-[#A0A5AD]">
-              {source.providerName} • {activeVariant.label}
+              {subtitleText || `${source.providerName} • ${activeVariant.label}`}
             </p>
           </div>
         </div>
@@ -459,25 +489,27 @@ export function CustomPlayer({
           showControls ? 'opacity-100' : 'pointer-events-none opacity-0'
         }`}
       >
-        {/* Recessed Seek Bar */}
-        <div className="neu-recessed relative mb-3 h-2 w-full overflow-hidden rounded-full">
-          <div
-            className="h-full rounded-full bg-[#A8B9D1]"
-            style={{ width: `${progressPct}%` }}
-          />
-          <input
-            type="range"
-            min={0}
-            max={duration || 100}
-            value={currentTime}
-            onChange={(e) => {
-              const val = Number(e.target.value);
-              if (videoRef.current) videoRef.current.currentTime = val;
-              setCurrentTime(val);
-            }}
-            className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-          />
-        </div>
+        {/* Recessed Seek Bar (VOD only; hidden for live non-seekable streams) */}
+        {!isLive && (
+          <div className="neu-recessed relative mb-3 h-2 w-full overflow-hidden rounded-full">
+            <div
+              className="h-full rounded-full bg-[#A8B9D1]"
+              style={{ width: `${progressPct}%` }}
+            />
+            <input
+              type="range"
+              min={0}
+              max={duration || 100}
+              value={currentTime}
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                if (videoRef.current) videoRef.current.currentTime = val;
+                setCurrentTime(val);
+              }}
+              className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+            />
+          </div>
+        )}
 
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -540,7 +572,7 @@ export function CustomPlayer({
               className="hidden w-20 accent-[#A8B9D1] sm:block"
             />
             <span className="ml-2 text-[12px] tabular-nums text-[#A0A5AD]">
-              {formatTime(currentTime)} / {formatTime(duration)}
+              {isLive ? 'LIVE STREAM' : `${formatTime(currentTime)} / ${formatTime(duration)}`}
             </span>
           </div>
 

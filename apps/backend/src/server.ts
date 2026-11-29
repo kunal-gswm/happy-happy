@@ -24,6 +24,7 @@ import { LibraryService } from './services/LibraryService.js';
 import { MetadataService } from './services/MetadataService.js';
 import { buildSourceQueryFromDetail, ProviderRegistry } from './services/ProviderRegistry.js';
 import { AddonRegistry } from './providers/addons/AddonRegistry.js';
+import { IptvProvider } from './providers/iptv/IptvProvider.js';
 import { SearchService } from './services/SearchService.js';
 import { SourceResolver } from './services/SourceResolver.js';
 import { SubtitleService } from './services/SubtitleService.js';
@@ -43,6 +44,7 @@ export interface AppServerContext {
     search: SearchService;
     providerRegistry: ProviderRegistry;
     addonRegistry: AddonRegistry;
+    iptv: IptvProvider;
     sourceResolver: SourceResolver;
     subtitle: SubtitleService;
     ffmpeg: FFmpegService;
@@ -114,6 +116,7 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
   await providerRegistry.syncWithDatabase();
   const addonRegistry = new AddonRegistry(dbContext.db, providerRegistry);
   await addonRegistry.init();
+  const iptv = new IptvProvider(dbContext.db);
   const sourceResolver = new SourceResolver(providerRegistry);
   addonRegistry.setOnInvalidate(() => sourceResolver.invalidate());
   const subtitle = new SubtitleService();
@@ -816,6 +819,153 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
     return { preferences: updated };
   });
 
+  // -------------------- IPTV & EPG --------------------
+  app.get('/api/iptv/playlists', async () => {
+    return { playlists: await iptv.playlistService.listPlaylists() };
+  });
+
+  app.post('/api/iptv/playlists', async (req, reply) => {
+    const body = z
+      .object({
+        name: z.string().optional(),
+        sourceType: z.enum(['url', 'file']).default('url'),
+        sourceValue: z.string().min(1),
+        epgUrl: z.string().optional(),
+        trustedLocal: z.boolean().optional(),
+        authHeaders: z.record(z.string()).optional(),
+      })
+      .parse(req.body);
+    try {
+      const playlist = await iptv.playlistService.addPlaylist(body);
+      return { playlist };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : 'Failed to add playlist' });
+    }
+  });
+
+  app.post('/api/iptv/playlists/:id/refresh', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      const playlist = await iptv.playlistService.refreshPlaylist(decodeURIComponent(id));
+      return { playlist };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : 'Failed to refresh playlist' });
+    }
+  });
+
+  app.patch('/api/iptv/playlists/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const body = z.object({ enabled: z.boolean() }).parse(req.body);
+    await iptv.playlistService.setEnabled(decodeURIComponent(id), body.enabled);
+    return { ok: true };
+  });
+
+  app.delete('/api/iptv/playlists/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    await iptv.playlistService.removePlaylist(decodeURIComponent(id));
+    return { ok: true };
+  });
+
+  app.get('/api/iptv/epg', async () => {
+    return { sources: await iptv.epgService.listSources() };
+  });
+
+  app.post('/api/iptv/epg', async (req, reply) => {
+    const body = z
+      .object({
+        name: z.string().optional(),
+        sourceType: z.enum(['url', 'file']).default('url'),
+        sourceValue: z.string().min(1),
+        trustedLocal: z.boolean().optional(),
+      })
+      .parse(req.body);
+    try {
+      const source = await iptv.epgService.addSource(body);
+      return { source };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : 'Failed to add EPG source' });
+    }
+  });
+
+  app.post('/api/iptv/epg/:id/refresh', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      const source = await iptv.epgService.refreshSource(decodeURIComponent(id));
+      return { source };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : 'Failed to refresh EPG source' });
+    }
+  });
+
+  app.patch('/api/iptv/epg/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const body = z.object({ enabled: z.boolean() }).parse(req.body);
+    await iptv.epgService.setEnabled(decodeURIComponent(id), body.enabled);
+    return { ok: true };
+  });
+
+  app.delete('/api/iptv/epg/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    await iptv.epgService.removeSource(decodeURIComponent(id));
+    return { ok: true };
+  });
+
+  app.get('/api/iptv/groups', async () => {
+    return { groups: await iptv.channelService.listGroups() };
+  });
+
+  app.get('/api/iptv/channels', async (req) => {
+    const q = req.query as {
+      group?: string;
+      search?: string;
+      favoritesOnly?: string;
+      recentOnly?: string;
+      playlistId?: string;
+      page?: string;
+      limit?: string;
+    };
+    return iptv.channelService.listChannels({
+      group: q.group,
+      search: q.search,
+      favoritesOnly: q.favoritesOnly === 'true',
+      recentOnly: q.recentOnly === 'true',
+      playlistId: q.playlistId,
+      page: q.page ? Number(q.page) : 1,
+      limit: q.limit ? Number(q.limit) : 100,
+    });
+  });
+
+  app.get('/api/iptv/channels/:id/epg', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const channel = await iptv.channelService.getChannelById(decodeURIComponent(id));
+    if (!channel) return reply.code(404).send({ error: 'Channel not found' });
+    const schedule = await iptv.epgService.getChannelSchedule(channel);
+    return { channel, schedule };
+  });
+
+  app.post('/api/iptv/channels/:id/favorite', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      return await iptv.channelService.toggleFavorite(decodeURIComponent(id));
+    } catch (err) {
+      return reply.code(404).send({ error: err instanceof Error ? err.message : 'Channel not found' });
+    }
+  });
+
+  app.post('/api/iptv/channels/:id/play', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const decoded = decodeURIComponent(id);
+    try {
+      const channel = await iptv.channelService.getChannelById(decoded);
+      if (!channel) return reply.code(404).send({ error: 'Channel not found' });
+      const source = await iptv.channelService.buildPlayableSource(decoded);
+      await iptv.channelService.markWatched(decoded);
+      return { channel, source };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : 'Channel stream unavailable' });
+    }
+  });
+
   return {
     app,
     dbContext,
@@ -829,6 +979,7 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
       search,
       providerRegistry,
       addonRegistry,
+      iptv,
       sourceResolver,
       subtitle,
       ffmpeg,

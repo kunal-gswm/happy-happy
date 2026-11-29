@@ -31,6 +31,9 @@ const SettingsPage = lazy(() =>
 const ContinueWatchingPage = lazy(() =>
   import('./pages/ContinueWatchingPage.js').then((m) => ({ default: m.ContinueWatchingPage }))
 );
+const LiveTvPage = lazy(() =>
+  import('./pages/LiveTvPage.js').then((m) => ({ default: m.LiveTvPage }))
+);
 
 class RouteErrorBoundary extends Component<
   { children: ReactNode },
@@ -214,6 +217,7 @@ function AppShell() {
                   path="/series"
                   element={<DiscoverPage defaultCategory="series" heading="TV Shows" />}
                 />
+                <Route path="/live-tv" element={<LiveTvPage />} />
                 <Route
                   path="/anime"
                   element={<DiscoverPage defaultCategory="anime" heading="Anime" />}
