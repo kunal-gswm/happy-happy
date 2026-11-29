@@ -83,6 +83,8 @@ export function CustomPlayer({
   const [reloadNonce, setReloadNonce] = useState(0);
   const [droppedFrames, setDroppedFrames] = useState(0);
   const [bufferedSec, setBufferedSec] = useState(0);
+  const [hlsLevels, setHlsLevels] = useState<Array<{ index: number; label: string }>>([]);
+  const [selectedHlsLevel, setSelectedHlsLevel] = useState<number>(-1);
 
   useEffect(() => {
     setActiveVariant(initialVariant || source.variants[0]);
@@ -105,6 +107,8 @@ export function CustomPlayer({
     setPlaybackError(null);
     setIsLoading(true);
     setPlaying(false);
+    setHlsLevels([]);
+    setSelectedHlsLevel(-1);
     if (hlsRef.current) {
       hlsRef.current.destroy();
       hlsRef.current = null;
@@ -120,6 +124,8 @@ export function CustomPlayer({
     if (isHls && Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
+        abrEwmaDefaultEstimate: 5_000_000,
+        startLevel: -1,
         ...(isLive
           ? {
               liveSyncDurationCount: 3,
@@ -133,6 +139,16 @@ export function CustomPlayer({
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         setIsLoading(false);
+        if (hls.levels && hls.levels.length > 0) {
+          setHlsLevels(
+            hls.levels.map((lvl, index) => ({
+              index,
+              label: lvl.height
+                ? `${lvl.height}p${lvl.bitrate ? ` (${Math.round(lvl.bitrate / 1000)} kbps)` : ''}`
+                : `Stream ${index + 1}`,
+            }))
+          );
+        }
         if (!isLive && initialPositionSeconds > 1) video.currentTime = initialPositionSeconds;
         void video.play().catch(() => {});
       });
@@ -366,7 +382,12 @@ export function CustomPlayer({
       {/* Stats Overlay */}
       {showStats && (
         <div className="neu-raised absolute left-5 top-16 rounded-[12px] p-3.5 text-[12px] text-[#A0A5AD]">
-          <div>Resolution: {activeVariant.resolution}</div>
+          <div>
+            Resolution:{' '}
+            {videoRef.current?.videoWidth
+              ? `${videoRef.current.videoWidth}x${videoRef.current.videoHeight}`
+              : activeVariant.resolution}
+          </div>
           <div>Format: {activeVariant.format.toUpperCase()}</div>
           <div>Codec: {activeVariant.videoCodec || 'auto'}</div>
           <div>Bitrate: {activeVariant.bitrateKbps ? `${activeVariant.bitrateKbps} kbps` : 'N/A'}</div>
@@ -417,6 +438,30 @@ export function CustomPlayer({
               </option>
             ))}
           </select>
+
+          {hlsLevels.length > 1 && (
+            <>
+              <label className="mt-3 block text-[#A0A5AD]">Stream Resolution (HLS)</label>
+              <select
+                value={selectedHlsLevel}
+                onChange={(e) => {
+                  const lvl = Number(e.target.value);
+                  setSelectedHlsLevel(lvl);
+                  if (hlsRef.current) {
+                    hlsRef.current.currentLevel = lvl;
+                  }
+                }}
+                className="neu-recessed mt-1 w-full rounded-[8px] px-2.5 py-1.5 text-[#F0F1F3]"
+              >
+                <option value={-1}>Auto (Adaptive)</option>
+                {hlsLevels.map((l) => (
+                  <option key={l.index} value={l.index}>
+                    {l.label}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
 
           <label className="mt-3 block text-[#A0A5AD]">Playback Speed</label>
           <select
