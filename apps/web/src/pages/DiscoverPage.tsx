@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { AlertCircle, RefreshCw, Search, SlidersHorizontal } from 'lucide-react';
+import { AlertCircle, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
 import type { ContentCategory, MediaSummary, SearchFilters } from '@happy-happy/shared';
 import { api } from '../api/client.js';
 import { MediaCard } from '../components/MediaCard.js';
@@ -34,6 +34,7 @@ export function DiscoverPage({
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [providerWarnings, setProviderWarnings] = useState<string[]>([]);
 
   const [recentSearches, setRecentSearches] = useState<string[]>(() => {
     try {
@@ -44,6 +45,7 @@ export function DiscoverPage({
   });
 
   const abortRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef(0);
 
   useEffect(() => {
     const qParam = searchParams.get('q');
@@ -61,24 +63,25 @@ export function DiscoverPage({
       }
       const controller = new AbortController();
       abortRef.current = controller;
+      const seq = ++requestSeqRef.current;
 
       if (append) setLoadingMore(true);
       else setLoading(true);
       setError(null);
+      if (!append) setProviderWarnings([]);
 
       try {
         const trimmed = query.trim();
         if (!trimmed) {
           const feeds = await api.getHomeFeeds();
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || seq !== requestSeqRef.current) return;
 
           let list: MediaSummary[] = [];
-          if (category === 'movie') list = [...feeds.trendingMovies, ...feeds.publicDomainClassics];
+          if (category === 'movie') list = feeds.trendingMovies;
           else if (category === 'series') list = feeds.popularSeries;
           else if (category === 'anime') list = feeds.trendingAnime;
           else
             list = [
-              ...feeds.publicDomainClassics,
               ...feeds.trendingMovies,
               ...feeds.popularSeries,
               ...feeds.trendingAnime,
@@ -105,11 +108,13 @@ export function DiscoverPage({
           controller.signal
         );
 
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || seq !== requestSeqRef.current) return;
 
         setTotal(res.total);
         setPage(res.page);
         setHasMore(res.hasMore);
+        const failures = res.telemetry?.providerFailures ?? [];
+        setProviderWarnings(failures.map((f) => `${f.provider}: ${f.error}`));
 
         if (append) {
           setItems((prev) => {
@@ -136,10 +141,10 @@ export function DiscoverPage({
           });
         }
       } catch (err) {
-        if ((err as Error).name === 'AbortError') return;
+        if ((err as Error).name === 'AbortError' || seq !== requestSeqRef.current) return;
         setError(err instanceof Error ? err.message : 'Search failed');
       } finally {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && seq === requestSeqRef.current) {
           setLoading(false);
           setLoadingMore(false);
         }
@@ -167,7 +172,9 @@ export function DiscoverPage({
         <div className="flex items-baseline gap-3">
           <h1 className="text-[26px] font-semibold tracking-tight text-[#F0F1F3]">{heading}</h1>
           {!loading && (
-            <span className="text-[12px] font-medium text-[#707782]">{total} results</span>
+            <span className="text-[12px] font-medium text-[#707782]">
+              {query.trim() ? `Search results • ${total}` : `Curated discovery • ${total}`}
+            </span>
           )}
         </div>
 
@@ -203,8 +210,18 @@ export function DiscoverPage({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search movies, TV series, anime, or local library..."
-          className="neu-recessed w-full rounded-[14px] py-3.5 pl-11 pr-4 text-[14px] text-[#F0F1F3] placeholder-[#707782] focus:outline-none focus:ring-1 focus:ring-[#A8B9D1]/40"
+          className="neu-recessed w-full rounded-[14px] py-3.5 pl-11 pr-10 text-[14px] text-[#F0F1F3] placeholder-[#707782] focus:outline-none focus:ring-1 focus:ring-[#A8B9D1]/40"
         />
+        {query && (
+          <button
+            type="button"
+            onClick={() => setQuery('')}
+            aria-label="Clear search"
+            className="absolute right-3 top-1/2 -translate-y-1/2 rounded-[8px] p-1 text-[#707782] hover:text-[#F0F1F3]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
       {/* Media-Type Filter Pills */}
@@ -271,6 +288,13 @@ export function DiscoverPage({
         </div>
       )}
 
+      {providerWarnings.length > 0 && !error && (
+        <div className="neu-recessed flex items-center gap-2.5 rounded-[14px] px-4 py-2.5 text-[12px] text-[#D4AD76]">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>Partial provider warning: {providerWarnings[0]}</span>
+        </div>
+      )}
+
       {error ? (
         <div className="neu-raised flex items-center justify-between rounded-[20px] p-6 text-[14px] text-[#CE8585]">
           <div className="flex items-center gap-3">
@@ -293,7 +317,11 @@ export function DiscoverPage({
         </div>
       ) : items.length === 0 ? (
         <div className="neu-raised rounded-[20px] p-12 text-center text-[14px] text-[#A0A5AD]">
-          No matching titles found. Try a different search term or adjust your filters.
+          {query.trim()
+            ? category === 'movie'
+              ? 'No relevant movies found for this search.'
+              : 'No relevant titles found for this search.'
+            : 'No curated titles currently available. Check your connection or try searching.'}
         </div>
       ) : (
         <>

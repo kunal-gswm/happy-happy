@@ -98,6 +98,9 @@ export const api = {
       page: number;
       limit: number;
       hasMore: boolean;
+      telemetry?: {
+        providerFailures?: Array<{ provider: string; error: string }>;
+      };
     }>(`/api/search?${params.toString()}`, { signal });
   },
 

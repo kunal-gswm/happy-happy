@@ -9,6 +9,7 @@ import {
   type SearchFilters,
 } from '@happy-happy/shared';
 import { MetadataService, type ProviderTiming } from './MetadataService.js';
+import { evaluateTitleSimilarity } from '../providers/archive/ArchiveMatcher.js';
 
 export interface SearchTelemetry {
   requestId: string;
@@ -109,6 +110,17 @@ export class SearchService {
     const preDedupCount = localSummaries.length + batch.items.length;
     let combined = deduplicateMediaResults([...localSummaries, ...batch.items]);
     const dedupedCount = Math.max(0, preDedupCount - combined.length);
+
+    if (query) {
+      combined = combined.filter((item) => {
+        if (item.providerOrigin === 'archive' && !(item.sourceProviders || []).some((p) => p !== 'archive')) {
+          if (evaluateTitleSimilarity(query, item.title).outcome === 'REJECT') {
+            return false;
+          }
+        }
+        return computeSearchRank(query, item) >= 48;
+      });
+    }
 
     if (filters.category && filters.category !== 'all') {
       combined = combined.filter((i) => i.category === filters.category);

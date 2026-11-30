@@ -9,6 +9,7 @@ import {
   type SeasonDetail,
 } from '@happy-happy/shared';
 import type { AppConfig } from '../config.js';
+import { evaluateTitleSimilarity } from '../providers/archive/ArchiveMatcher.js';
 
 interface CacheEntry<T> {
   value: T;
@@ -109,18 +110,18 @@ export class MetadataService {
     const cached = this.getCached<Awaited<ReturnType<MetadataService['getHomeFeeds']>>>('home_feeds');
     if (cached) return cached;
 
-    const [tmdbMovies, tvmazeShows, anilistAnime, archiveClassics, archiveSciFiNoir] =
+    const [tmdbMovies, cinemetaMovies, tvmazeShows, anilistAnime, archiveClassics] =
       await Promise.allSettled([
         this.hasTmdbKey() ? this.fetchTmdbTrending('movie') : Promise.resolve([]),
+        !this.hasTmdbKey() ? this.fetchCinemetaTrendingMovies(24) : Promise.resolve([]),
         this.fetchTvmazePopular(),
         this.fetchAniListTrending(16),
-        this.fetchArchivePublicDomainMovies(14),
-        !this.hasTmdbKey() ? this.fetchArchiveCollectionMovies('sci_fi_horror OR film_noir', 12) : Promise.resolve([]),
+        this.fetchArchivePublicDomainMovies(12),
       ]);
 
     const tmdbList = tmdbMovies.status === 'fulfilled' ? tmdbMovies.value : [];
-    const sciFiNoirList = archiveSciFiNoir.status === 'fulfilled' ? archiveSciFiNoir.value : [];
-    const movies = tmdbList.length > 0 ? tmdbList : sciFiNoirList;
+    const cinemetaList = cinemetaMovies.status === 'fulfilled' ? cinemetaMovies.value : [];
+    const movies = tmdbList.length > 0 ? tmdbList : cinemetaList;
     const series = tvmazeShows.status === 'fulfilled' ? tvmazeShows.value : [];
     const anime = anilistAnime.status === 'fulfilled' ? anilistAnime.value : [];
     const classics = archiveClassics.status === 'fulfilled' ? archiveClassics.value : [];
@@ -704,8 +705,54 @@ export class MetadataService {
       .filter((item) => !isReleaseStyleTitle(item.title));
   }
 
+  private async fetchCinemetaTrendingMovies(limit = 24): Promise<MediaSummary[]> {
+    const data = await fetchJsonWithTimeout<{
+      metas?: Array<{
+        id: string;
+        type?: string;
+        name: string;
+        poster?: string;
+        background?: string;
+        releaseInfo?: string;
+        description?: string;
+        genres?: string[];
+        imdbRating?: string;
+      }>;
+    }>('https://v3-cinemeta.strem.io/catalog/movie/top.json', {}, 3500);
+
+    return (data.metas || [])
+      .filter((m) => m.id && m.name && m.poster)
+      .slice(0, limit)
+      .map((m) => {
+        const yearMatch = m.releaseInfo?.match(/((?:19|20)\d{2})/);
+        const year = yearMatch ? parseInt(yearMatch[1]!, 10) : undefined;
+        const rating = m.imdbRating ? parseFloat(m.imdbRating) : undefined;
+        const imdbId = m.id.startsWith('tt') ? m.id : undefined;
+        return {
+          id: imdbId ? `imdb:${imdbId}` : m.id,
+          title: m.name,
+          category: 'movie',
+          releaseYear: year,
+          rating: Number.isFinite(rating) ? rating : undefined,
+          overview: m.description,
+          genres: m.genres || [],
+          externalIds: imdbId ? { imdbId } : {},
+          artwork: {
+            posterOriginal: m.poster,
+            posterW500: m.poster,
+            backdropOriginal: m.background || m.poster,
+          },
+          providerOrigin: 'imdb',
+          hasPlayableSource: false,
+          availabilityStatus: 'unavailable',
+        } satisfies MediaSummary;
+      });
+  }
+
   private async searchArchiveMovies(query: string, rows = 8): Promise<MediaSummary[]> {
-    const q = `(${query}) AND collection:(feature_films OR classic_tv OR prelinger OR silent_films OR film_noir OR sci_fi_horror) AND mediatype:(movies) AND format:(MPEG4 OR h.264)`;
+    const cleanQ = query.replace(/["()]/g, ' ').trim();
+    if (!cleanQ) return [];
+    const q = `title:("${cleanQ}") AND collection:(feature_films OR classic_tv OR prelinger OR silent_films OR film_noir OR sci_fi_horror) AND mediatype:(movies) AND format:(MPEG4 OR h.264)`;
     const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(q)}&fl[]=identifier&fl[]=title&fl[]=year&fl[]=description&fl[]=avg_rating&fl[]=subject&fl[]=licenseurl&sort[]=downloads+desc&rows=${rows}&page=1&output=json`;
     const data = await fetchJsonWithTimeout<{
       response: { docs: Array<Record<string, unknown>> };
@@ -716,7 +763,8 @@ export class MetadataService {
         const license = typeof doc.licenseurl === 'string' ? doc.licenseurl.trim() : '';
         return this.mapArchiveDoc(doc, license || undefined);
       })
-      .filter((item) => !isReleaseStyleTitle(item.title));
+      .filter((item) => !isReleaseStyleTitle(item.title))
+      .filter((item) => evaluateTitleSimilarity(query, item.title).outcome === 'ACCEPT');
   }
 
   private mapArchiveDoc(doc: Record<string, unknown>, licenseUrl?: string): MediaSummary {

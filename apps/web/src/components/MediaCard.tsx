@@ -110,7 +110,11 @@ export function MediaCard({ item, widthClass = 'w-44 sm:w-[190px]' }: MediaCardP
             {item.title}
           </h3>
           <div className="mt-1 flex items-center justify-between gap-2 text-[12px] text-[#707782]">
-            <span className="shrink-0">{item.releaseYear ?? ''}</span>
+            {item.releaseYear && item.releaseYear >= 1888 && item.releaseYear <= 2035 ? (
+              <span className="shrink-0">{item.releaseYear}</span>
+            ) : (
+              <span className="shrink-0">—</span>
+            )}
             <span className="truncate uppercase tracking-wider">{item.category}</span>
           </div>
         </div>
