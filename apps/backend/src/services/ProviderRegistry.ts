@@ -256,9 +256,15 @@ export class InternetArchiveProvider implements MediaProviderAdapter {
               rejectedReasons.push(bestTitleEval.reason);
               continue;
             }
-            const docYear = d.year ? Number(d.year) : undefined;
-            if (query.year && docYear && Number.isFinite(docYear) && Math.abs(query.year - docYear) > 2) {
-              rejectedReasons.push(`Year mismatch (${docYear} vs ${query.year})`);
+            const rawDocYear = Array.isArray(d.year) ? d.year[0] : d.year;
+            const docYearMatch = rawDocYear ? String(rawDocYear).match(/\b(18\d{2}|19\d{2}|20\d{2})\b/) : null;
+            const docYear = docYearMatch ? Number(docYearMatch[1]) : undefined;
+            const validQueryYear =
+              query.year && Number.isFinite(query.year) && query.year >= 1888 && query.year <= 2035
+                ? query.year
+                : undefined;
+            if (validQueryYear && docYear && Math.abs(validQueryYear - docYear) > 2) {
+              rejectedReasons.push(`Archive candidate year ${docYear} does not match requested year ${validQueryYear}`);
               continue;
             }
 
@@ -280,7 +286,13 @@ export class InternetArchiveProvider implements MediaProviderAdapter {
               : typeof rawSubj === 'string'
                 ? rawSubj.split(/[;,]/).map((s) => s.trim())
                 : [];
-            const metaYear = candMeta.metadata?.year ? Number(candMeta.metadata.year) : docYear;
+            const rawMetaYear = Array.isArray(candMeta.metadata?.year)
+              ? candMeta.metadata?.year[0]
+              : candMeta.metadata?.year;
+            const metaYearMatch = rawMetaYear
+              ? String(rawMetaYear).match(/\b(18\d{2}|19\d{2}|20\d{2})\b/)
+              : null;
+            const metaYear = metaYearMatch ? Number(metaYearMatch[1]) : docYear;
 
             const decision = evaluateArchiveCandidate(
               {
@@ -321,6 +333,8 @@ export class InternetArchiveProvider implements MediaProviderAdapter {
           diagnostic: {
             providerId: this.id,
             providerName: this.name,
+            enabled: this.enabled,
+            status: rejectedReasons.length > 0 ? 'rejected' : 'no_match',
             available: false,
             lastValidation: new Date().toISOString(),
             failureReason:

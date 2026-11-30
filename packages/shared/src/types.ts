@@ -185,6 +185,8 @@ export interface PlayableSource {
 export interface ProviderDiagnostic {
   providerId: string;
   providerName: string;
+  enabled?: boolean;
+  status?: 'available' | 'no_match' | 'rejected' | 'error' | 'disabled' | 'not_configured';
   resourceFormat?: string;
   resolution?: string;
   bitrateKbps?: number;

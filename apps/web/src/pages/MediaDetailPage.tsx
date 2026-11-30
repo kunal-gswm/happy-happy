@@ -25,6 +25,33 @@ import { CustomPlayer } from '../components/CustomPlayer.js';
 import { MediaRow } from '../components/MediaRow.js';
 import { pageVariants } from '../design/motion.js';
 
+function CastAvatar({ name, profileUrl }: { name: string; profileUrl?: string }) {
+  const [failed, setFailed] = useState(false);
+  const initials = name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]!.toUpperCase())
+    .join('');
+
+  return (
+    <div className="neu-recessed mx-auto flex h-24 w-24 items-center justify-center overflow-hidden rounded-[12px] bg-[#1B1E23]">
+      {profileUrl && !failed ? (
+        <img
+          src={profileUrl}
+          alt={name}
+          onError={() => setFailed(true)}
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <span className="text-[20px] font-semibold tracking-wider text-[#A8B9D1]">
+          {initials || '?'}
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function MediaDetailPage() {
   const { id } = useParams<{ id: string }>();
   const mediaId = id ? decodeURIComponent(id) : '';
@@ -53,26 +80,40 @@ export function MediaDetailPage() {
 
   useEffect(() => {
     if (!mediaId) return;
+    let active = true;
     setLoading(true);
     setResolvingSources(true);
+    setDetail(null);
+    setResolution(null);
     setActivePlayer(null);
     setSelectedEpisode(null);
 
     api
       .getMediaDetail(mediaId)
       .then((d) => {
+        if (!active) return;
         setDetail(d);
         setInWatchlist(Boolean(d.inWatchlist));
         if (d.seasons?.length) {
           setSelectedSeason(d.seasons[0].seasonNumber);
         }
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (active) setLoading(false);
+      });
 
     api
       .resolveSources(mediaId)
-      .then((res) => setResolution(res))
-      .finally(() => setResolvingSources(false));
+      .then((res) => {
+        if (active) setResolution(res);
+      })
+      .finally(() => {
+        if (active) setResolvingSources(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, [mediaId]);
 
   const sourcesSectionRef = useRef<HTMLElement | null>(null);
@@ -601,15 +642,7 @@ export function MediaDetailPage() {
                 key={person.id}
                 className="neu-raised w-36 shrink-0 rounded-[16px] p-2.5 text-center"
               >
-                <div className="mx-auto h-24 w-24 overflow-hidden rounded-[12px] bg-[#14161A]">
-                  {person.profileUrl && (
-                    <img
-                      src={person.profileUrl}
-                      alt={person.name}
-                      className="h-full w-full object-cover"
-                    />
-                  )}
-                </div>
+                <CastAvatar name={person.name} profileUrl={person.profileUrl} />
                 <div className="mt-2 truncate text-[13px] font-semibold text-[#F0F1F3]">
                   {person.name}
                 </div>
@@ -654,9 +687,25 @@ export function MediaDetailPage() {
                         <span className="inline-flex items-center gap-1 text-[#80B89B]">
                           <CheckCircle2 className="h-3.5 w-3.5" /> Available
                         </span>
+                      ) : d.status === 'not_configured' ? (
+                        <span className="inline-flex items-center gap-1 text-[#707782]">
+                          <XCircle className="h-3.5 w-3.5" /> Not Configured
+                        </span>
+                      ) : d.status === 'disabled' ? (
+                        <span className="inline-flex items-center gap-1 text-[#707782]">
+                          <XCircle className="h-3.5 w-3.5" /> Disabled
+                        </span>
+                      ) : d.status === 'rejected' ? (
+                        <span className="inline-flex items-center gap-1 text-[#D4AD76]">
+                          <AlertCircle className="h-3.5 w-3.5" /> Rejected
+                        </span>
+                      ) : d.status === 'error' ? (
+                        <span className="inline-flex items-center gap-1 text-[#CE8585]">
+                          <XCircle className="h-3.5 w-3.5" /> Error
+                        </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 text-[#707782]">
-                          <XCircle className="h-3.5 w-3.5" /> Unavailable
+                          <XCircle className="h-3.5 w-3.5" /> No Match
                         </span>
                       )}
                     </td>

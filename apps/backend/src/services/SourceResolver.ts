@@ -91,17 +91,42 @@ export class SourceResolver {
       const provider = enabled[idx];
       if (res.status === 'fulfilled') {
         sources.push(...res.value.sources);
-        diagnostics.push(res.value.diagnostic);
+        const diag = res.value.diagnostic;
+        diagnostics.push({
+          ...diag,
+          enabled: true,
+          status: diag.status ?? (diag.available ? 'available' : diag.failureReason ? 'no_match' : 'no_match'),
+        });
       } else {
         diagnostics.push({
           providerId: provider.id,
           providerName: provider.name,
+          enabled: true,
+          status: 'error',
           available: false,
           lastValidation: new Date().toISOString(),
           failureReason: res.reason instanceof Error ? res.reason.message : 'Provider query failed',
         });
       }
     });
+
+    // Include disabled / unconfigured providers accurately without querying them
+    const enabledSet = new Set(enabled.map((p) => p.id));
+    for (const meta of this.registry.listProviders()) {
+      if (enabledSet.has(meta.id)) continue;
+      const isNotConfigured = meta.id === 'jellyfin' || meta.type === 'jellyfin';
+      diagnostics.push({
+        providerId: meta.id,
+        providerName: meta.name,
+        enabled: false,
+        status: isNotConfigured ? 'not_configured' : 'disabled',
+        available: false,
+        lastValidation: new Date().toISOString(),
+        failureReason: isNotConfigured
+          ? 'Not configured (connect your Jellyfin server in Settings)'
+          : 'Disabled in Settings',
+      });
+    }
 
     sources.sort((a, b) => {
       if (a.providerType === 'local' && b.providerType !== 'local') return -1;
@@ -111,8 +136,16 @@ export class SourceResolver {
 
     let fallbackRecommendation: string | undefined;
     if (sources.length === 0) {
-      fallbackRecommendation =
-        'No authorized playable source was found in your enabled providers (Local Library, Jellyfin, Internet Archive). Add a local media folder or connect an authorized media server in Settings.';
+      const errorProviders = diagnostics.filter((d) => d.status === 'error');
+      const unconfigured = diagnostics.filter((d) => d.status === 'not_configured' || d.status === 'disabled');
+      const hasAddon = enabled.some((p) => p.id.startsWith('addon:'));
+      if (errorProviders.length > 0) {
+        fallbackRecommendation = `Provider error during resolution (${errorProviders.map((e) => e.providerName).join(', ')}). Check Technical Source Diagnostics below.`;
+      } else if (!hasAddon && unconfigured.length > 0) {
+        fallbackRecommendation = `No playable stream found across queried providers (${enabled.map((p) => p.name).join(', ')}). Connect Jellyfin, a Stremio-compatible Streaming Addon, or a Local Media folder in Settings.`;
+      } else {
+        fallbackRecommendation = `No playable source found across ${enabled.length} queried provider(s).`;
+      }
     } else if (sources.every((s) => s.variants.every((v) => v.requiresTranscode))) {
       fallbackRecommendation =
         'Available sources use MKV or non-browser codecs. Remuxing/transcoding or external VLC playback is recommended.';
