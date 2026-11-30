@@ -471,4 +471,30 @@ export const api = {
       }>;
       activeSessions: number;
     }>('/api/streaming/health'),
+
+  getStreambertSubtitles: (params: {
+    tmdbId?: string;
+    imdbId?: string;
+    mediaType: 'movie' | 'tv';
+    season?: number;
+    episode?: number;
+    language?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.tmdbId) qs.set('tmdbId', params.tmdbId);
+    if (params.imdbId) qs.set('imdbId', params.imdbId);
+    qs.set('mediaType', params.mediaType);
+    if (params.season !== undefined) qs.set('season', String(params.season));
+    if (params.episode !== undefined) qs.set('episode', String(params.episode));
+    if (params.language) qs.set('language', params.language);
+    return request<{
+      tracks: Array<{
+        id: string;
+        language: string;
+        label: string;
+        format: 'srt' | 'vtt' | 'ass';
+        url: string;
+      }>;
+    }>(`/api/streambert/subtitles?${qs.toString()}`);
+  },
 };

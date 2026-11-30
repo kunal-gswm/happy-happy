@@ -31,6 +31,7 @@ export interface MediaSourceQuery {
   runtimeMinutes?: number;
   seasonNumber?: number;
   episodeNumber?: number;
+  episodeTitle?: string;
   archiveId?: string;
   imdbId?: string;
   userId?: string;
@@ -234,18 +235,25 @@ export class InternetArchiveProvider implements MediaProviderAdapter {
       let matchConfidence = 0.95;
       let rejectedReasons: string[] = [];
 
-      if (!archiveId && !isEpisodic) {
-        const searchQ = `title:("${query.title.replace(/"/g, '')}") AND mediatype:(movies) AND format:(MPEG4 OR h.264)`;
+      if (!archiveId && (!isEpisodic || Boolean(query.episodeTitle))) {
+        const cleanTitle = query.title.replace(/"/g, '');
+        const cleanEpTitle = query.episodeTitle?.replace(/"/g, '');
+        const searchQ =
+          isEpisodic && cleanEpTitle
+            ? `title:("${cleanTitle}" AND "${cleanEpTitle}") AND mediatype:(movies) AND format:(MPEG4 OR h.264)`
+            : `title:("${cleanTitle}") AND mediatype:(movies) AND format:(MPEG4 OR h.264)`;
         const searchUrl = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(searchQ)}&fl[]=identifier&fl[]=title&fl[]=year&rows=8&output=json`;
-        const searchRes = await fetch(searchUrl, { signal: AbortSignal.timeout(6000) });
+        const searchRes = await fetch(searchUrl, { signal: AbortSignal.timeout(10000) });
         if (searchRes.ok) {
           const json = (await searchRes.json()) as {
             response?: { docs?: Array<{ identifier: string; title?: string; year?: string }> };
           };
           const docs = json.response?.docs || [];
+          const expectedMatchTitle =
+            isEpisodic && query.episodeTitle ? `${query.title} - ${query.episodeTitle}` : query.title;
           for (const d of docs) {
             const candidateTitle = String(d.title || '');
-            const titleEval = evaluateTitleSimilarity(query.title, candidateTitle);
+            const titleEval = evaluateTitleSimilarity(expectedMatchTitle, candidateTitle);
             const origEval = query.originalTitle
               ? evaluateTitleSimilarity(query.originalTitle, candidateTitle)
               : null;
@@ -296,14 +304,14 @@ export class InternetArchiveProvider implements MediaProviderAdapter {
 
             const decision = evaluateArchiveCandidate(
               {
-                title: query.title,
+                title: expectedMatchTitle,
                 originalTitle: query.originalTitle,
                 year: query.year,
                 category: query.category,
                 genres: query.genres,
                 expectedRuntimeMinutes: query.runtimeMinutes,
-                seasonNumber: query.seasonNumber,
-                episodeNumber: query.episodeNumber,
+                seasonNumber: isEpisodic && query.episodeTitle ? undefined : query.seasonNumber,
+                episodeNumber: isEpisodic && query.episodeTitle ? undefined : query.episodeNumber,
               },
               {
                 identifier: d.identifier,
@@ -731,6 +739,12 @@ export function buildSourceQueryFromDetail(
   seasonNumber?: number,
   episodeNumber?: number
 ): MediaSourceQuery {
+  const ep =
+    seasonNumber !== undefined && episodeNumber !== undefined
+      ? detail.seasons
+          ?.find((s) => s.seasonNumber === seasonNumber)
+          ?.episodes.find((e) => e.episodeNumber === episodeNumber)
+      : undefined;
   return {
     mediaId: detail.id,
     title: detail.title,
@@ -738,9 +752,10 @@ export function buildSourceQueryFromDetail(
     year: detail.releaseYear,
     category: detail.category,
     genres: detail.genres,
-    runtimeMinutes: detail.runtimeMinutes,
+    runtimeMinutes: ep?.runtimeMinutes ?? detail.runtimeMinutes,
     seasonNumber,
     episodeNumber,
+    episodeTitle: ep?.title,
     archiveId: detail.externalIds.archiveId,
     imdbId: detail.externalIds.imdbId,
   };

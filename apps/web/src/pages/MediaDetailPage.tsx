@@ -156,6 +156,35 @@ export function MediaDetailPage() {
     let effectiveVariant = variant;
     let effectiveSource = source;
 
+    let mergedSubtitles = [...source.subtitles];
+    if (detail && mergedSubtitles.length === 0) {
+      try {
+        const tmdbId = mediaId.startsWith('tmdb:') ? mediaId.split(':').pop() : undefined;
+        const imdbId =
+          detail.externalIds?.imdbId ||
+          (mediaId.startsWith('imdb:') ? mediaId.slice('imdb:'.length) : undefined);
+        if (tmdbId || imdbId) {
+          const subRes = await Promise.race([
+            api.getStreambertSubtitles({
+              tmdbId,
+              imdbId,
+              mediaType: detail.category === 'series' ? 'tv' : 'movie',
+              season: selectedEpisode?.season,
+              episode: selectedEpisode?.episode,
+            }),
+            new Promise<{ tracks: typeof mergedSubtitles }>((resolve) =>
+              setTimeout(() => resolve({ tracks: [] }), 2500)
+            ),
+          ]);
+          if (subRes.tracks.length > 0) {
+            mergedSubtitles = subRes.tracks.slice(0, 8);
+          }
+        }
+      } catch {
+        // Subtitle lookup is best-effort
+      }
+    }
+
     try {
       const { session } = await api.createStreamingSession({
         mediaId,
@@ -167,7 +196,7 @@ export function MediaDetailPage() {
         format: variant.format,
         resolution: variant.resolution,
         streamUrl: variant.streamUrl,
-        subtitles: source.subtitles,
+        subtitles: mergedSubtitles,
       });
       sessionId = session.id;
       mode = session.mode;

@@ -6,94 +6,77 @@
 
 ---
 
-## 1. Strategic Evaluation: Options A, B, and C
+## 1. Complete Audit of Streambert `PLAYER_SOURCES` (`v2.7.0` — `src/utils/api.js`)
 
-| Criterion | Option A: Fork & Rebrand Streambert | Option B: Migrate Streambert Subsystem into Happy Happy | Option C: Preserve Happy Happy & Integrate Streambert |
-| :--- | :--- | :--- | :--- |
-| **Functional Completeness** | High for ad-hoc third-party embeds, anime scraping, and Electron downloads; lacks Happy Happy's IPTV/XMLTV EPG, Jellyfin, local MKV FFprobe/remuxing, and signed HTTP 206 streaming. | High when combined with Happy Happy's existing providers, metadata normalization, and `SourceResolver` pipeline. | Moderate if treated only as an external adapter; high when Streambert's subtitle/episode/template modules are ported natively. |
-| **Code Reuse** | 100% of Streambert, 0% of Happy Happy's existing monorepo, PGlite DB, IPTV, or web UI. | Reuses actual Streambert logic (`src/ipc/subtitles.js`, `src/utils/episodeMappings.js`, `PLAYER_SOURCES` template model) in TypeScript. | Reuses Happy Happy's full stack and integrates Streambert capabilities cleanly behind `ProviderRegistry`. |
-| **Architecture Compatibility** | Poor for web/API deployment: Streambert is tightly coupled to Electron `BrowserWindow`, `<webview>` DOM interception, and local IPC (`preload.js`). | Strong: porting pure Node/TypeScript modules into `apps/backend/src/providers/streambert/` fits Fastify + `ProviderRegistry` + PGlite/Postgres. | Strong: keeps `MediaProviderAdapter`, `SourceResolver`, `CustomPlayer`, and React frontend intact. |
-| **Maintenance Cost** | High: maintaining an Electron-only fork with brittle scraper/embed hoster breakage (`vsembed.su`, `vidfast.vc`, `allmanga.to`). | Low–Moderate: clean TypeScript modules with unit/integration tests and no Electron `<webview>` dependency in the backend. | Low: single unified monorepo (`shared`, `db`, `backend`, `web`, `desktop`). |
-| **Security** | Low in upstream: `<webview>` loading arbitrary third-party ad/popup embed pages and unvalidated external URLs. | High: all ported Streambert providers run behind Happy Happy's `assertSafeRemoteUrl` SSRF guard, response size limits, and explicit `trustedLocal` opt-in. | High: preserves Happy Happy's auth, header redaction, signed stream URLs, and SSRF protection. |
-| **Performance** | Electron + hidden `<webview>` memory overhead per stream resolution. | Fast: direct `fetch` / in-memory ZIP extraction (10 MB zip-bomb cap) and cached `ProviderRegistry` resolution. | Fast: shares `SourceResolver` caching and request coalescing. |
-| **GPL-3.0 Obligations** | Entire forked repository remains `GPL-3.0`. | Adopted/derivative files and combined distribution must comply with `GPL-3.0` (copyright notices, license notice, source availability). | Same `GPL-3.0` compliance requirement for any derivative code shipped inside Happy Happy. |
+Every entry in `PLAYER_SOURCES` (`src/utils/api.js`, lines 136–297) was inspected. **None** of the 10 hardcoded third-party domains are authorized streaming APIs; all 10 are excluded from bundling, while their parameter/resolution patterns are supported cleanly for user-configured authorized sources.
 
-### Concrete Recommendation
-
-**Adopt Hybrid Option B + C.**
-
-1. **Do not fork and rebrand Streambert (Option A):** Forking would discard Happy Happy's web app, Fastify backend, PGlite/PostgreSQL database, local library scanner/remuxer, Jellyfin integration, IPTV/XMLTV engine, and `ArchiveMatcher` / deduplication pipeline, while inheriting Electron `<webview>` coupling and unauthorized third-party embed hosters.
-2. **Migrate and integrate Streambert's reusable modules into Happy Happy (Options B + C):**
-   - Port Streambert's subtitle search & ZIP extractor (`src/ipc/subtitles.js` → `StreambertSubtitleService.ts`).
-   - Port Streambert's TMDB episode-group mapper (`src/utils/episodeMappings.js` → `StreambertEpisodeMapper.ts`).
-   - Port Streambert's URL-template player source model (`PLAYER_SOURCES` in `src/utils/api.js` → `StreambertTemplateAdapter` in `StreambertSourceProvider.ts`) for **user-configured authorized sources** rather than hardcoded pirate embed domains.
+| # | Identifier (`label`) | URL / Template Structure | Movie / TV Support | ID Format Required | Season / Episode Handling | Response Type | Required Headers / Session Context | Documented Interface | Authorized & Suitable? | Integrable Without Circumvention/Scraping? | Decision |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | `vidsrc` (`VidSrc`) | `https://vsembed.su/embed/movie/{id}`<br>`https://vsembed.su/embed/tv/{id}/{season}/{ep}` | Movie + TV | TMDB (`tmdb`) | Path segments `/{season}/{ep}`; query `autoplay=1`, `ds_lang` | HTML embed page (nested iframes) | Listed in `NEEDS_INTERCEPT`; requires Electron `webRequest` interception + `progressViaFrames` | Link `vsembed.su/api/` | **No** — unauthorized pirate embed aggregator | **No** — requires network interception (`webRequest`) to sniff `.m3u8` | **Excluded** |
+| 2 | `vidfast` (`Vidfast`) | `https://vidfast.vc/movie/{id}`<br>`https://vidfast.vc/tv/{id}/{season}/{ep}` | Movie + TV | TMDB (`tmdb`) | Path segments `/{season}/{ep}`; query `autoPlay`, `poster`, `title`, `pip`, `theme`, `sub` | HTML embed page | Requires `cleanUserAgent: true` (strips `Electron/` UA token) | Link `vidfast.vc` | **No** — unauthorized pirate embed aggregator | **No** — HTML embed + UA spoofing | **Excluded** |
+| 3 | `vidlove` (`Vidlove`) | `https://player.vidlove.cc/embed/movie/{id}`<br>`https://player.vidlove.cc/embed/tv/{id}/{season}/{ep}` | Movie + TV | TMDB (`tmdb`) | Path segments `/{season}/{ep}`; query `autoplay`, `autonext`, `tour`, `showNextEpisode`, `hideautonext`, `hidenextbutton`, `primarycolor` | HTML embed page | None documented beyond browser `<webview>` | Link `vidlove.cc/#embed` | **No** — unauthorized pirate embed aggregator | **No** — HTML embed page | **Excluded** |
+| 4 | `aether` (`Aether`) | `https://aether.ist/media/tmdb-movie-{id}`<br>`https://aether.ist/media/tmdb-tv-{id}/{season}/{ep}` | Movie + TV | TMDB (`tmdb`) | Path segments `/{season}/{ep}`; no extra params | HTML embed page | Browser `<webview>` context | Link `rentry.co/aetherdomains` | **No** — unauthorized pirate embed aggregator | **No** — HTML embed page | **Excluded** |
+| 5 | `vidrift` (`Vidrift`) | `https://embed.vidrift.net/embed/movie/{id}`<br>`https://embed.vidrift.net/embed/tv/{id}/{season}/{ep}` | Movie + TV (+ Anime) | TMDB (`tmdb`) | Path segments `/{season}/{ep}`; query `title`, `hide`, `brandColor`, `sub` | HTML embed page | Browser `<webview>` context | Link `vidrift.net/docs` | **No** — unauthorized pirate embed aggregator | **No** — HTML embed page | **Excluded** |
+| 6 | `vidnest` (`Vidnest`) | `https://vidnest.fun/movie/{id}`<br>`https://vidnest.fun/tv/{id}/{season}/{ep}`<br>`https://vidnest.fun/anime/{anilistId}/{ep}/{lang}` | Movie + TV + Anime | TMDB (`tmdb`) / AniList (`anilist`) | Path segments `/{season}/{ep}` or `/{ep}/{sub\|dub}` | HTML embed page | Browser `<webview>` context | Link `vidnest.fun` | **No** — unauthorized pirate embed aggregator | **No** — HTML embed page | **Excluded** |
+| 7 | `devideosrc` (`DeVideoSrc`) | `https://devideosrc.co/custom/movie/{id}`<br>`https://devideosrc.co/custom/serial/{id}/{season}/{ep}` | Movie + TV | IMDb (`imdb`, `tt…`) | Path segments `/{season}/{ep}`; query `autoplay=1`, `muted=0`, `color=#hex` | HTML embed page (nested iframe) | Listed in `NEEDS_INTERCEPT` + `progressViaFrames` | Link `devideosrc.co/docs` | **No** — unauthorized pirate embed aggregator | **No** — requires `webRequest` interception | **Excluded** |
+| 8 | `frembed` (`Frembed`) | `https://frembed.uno/embed/movie/{id}`<br>`https://frembed.uno/embed/serie/{id}?sa={season}&epi={ep}` | Movie + TV | TMDB (`tmdb`) | Query params `?sa={season}&epi={ep}` | HTML embed page (nested iframe) | Listed in `NEEDS_INTERCEPT` + `progressViaFrames` | Link `frembed.bar/api-docs` | **No** — unauthorized pirate embed aggregator | **No** — requires `webRequest` interception | **Excluded** |
+| 9 | `kinohub` (`KinoHub`) | `https://on.kinohub.vip/movie/{id}` | Movie only (`movieOnly: true`) | Kinopoisk (`kinopoisk`, via Wikidata SPARQL `P2603`) | None (movie-only) | HTML embed page (nested iframe) | Listed in `NEEDS_INTERCEPT` + `progressViaFrames` | Link `on.kinohub.vip/` | **No** — unauthorized pirate embed aggregator | **No** — requires `webRequest` interception | **Excluded** |
+| 10 | `hianime` (`HiAnime`) | `https://hianime.at` (`async: true`, `resolveHiAnime` IPC) | Movie + TV (Anime) | Title / HiAnime slug | Handled via Electron main-process scraping (`resolveHiAnime`) | Scraped HTML / extractor | Electron IPC scraping (`preload.js`) | None | **No** — unauthorized anime scraping site | **No** — requires scraping & anti-bot bypass | **Excluded** |
 
 ---
 
-## 2. Functionality Mapping
+## 2. Comparison Against Happy Happy's Streaming Engine
 
-| Capability | Streambert (`v2.7.0`) | Happy Happy (`d:\HH`) | Adoption Outcome |
-| :--- | :--- | :--- | :--- |
-| **Discovery & Metadata** | TMDB via Electron renderer | TMDB / TVMaze / Internet Archive + `deduplicateMediaResults` | Kept Happy Happy's normalized discovery pipeline. |
-| **Playback Sources** | Hardcoded `PLAYER_SOURCES` + `<webview>` HLS sniffing | `ProviderRegistry` (`Local`, `Jellyfin`, `Internet Archive`, `Addons`, `IPTV`) | Added `StreambertTemplateAdapter` (`type: 'streambert'`) for user-configured authorized URL templates (`{id}`, `{season}`, `{episode}`). |
-| **Subtitles** | Wyzie (`subs.wyzie.ru`, `sub.wyzie.io`), SubDL (`api.subdl.com`), ZIP extraction | `SubtitleService` (SRT→VTT) | Ported `StreambertSubtitleService` + exposed `GET /api/streambert/subtitles`. |
-| **Episode Group Mapping** | `EPISODE_GROUP_IDS`, `buildEpisodeGroupMap`, `applyEpisodeMapping` | Standard season/episode numbers | Ported `StreambertEpisodeMapper.ts` for anime/split-cour TMDB episode mapping. |
-| **Live TV / Local Media** | Not present | M3U/XMLTV IPTV + local FFprobe/FFmpeg/VLC | Preserved in Happy Happy. |
-| **Unauthorized Embeds** | `vsembed.su`, `vidfast.vc`, `allmanga.to`, etc. | Explicitly excluded | **Excluded** to respect copyright and security boundaries. |
+Inspected files:
+- [StreambertSourceProvider.ts](../apps/backend/src/providers/streambert/StreambertSourceProvider.ts)
+- [StreamingProviderRegistry.ts](../apps/backend/src/providers/streaming/StreamingProviderRegistry.ts)
+- [StreamingSourceResolver.ts](../apps/backend/src/providers/streaming/StreamingSourceResolver.ts)
+- [StreamingPlaybackService.ts](../apps/backend/src/providers/streaming/StreamingPlaybackService.ts)
+- [StreamingSessionManager.ts](../apps/backend/src/providers/streaming/StreamingSessionManager.ts)
+- [CustomPlayer.tsx](../apps/web/src/components/CustomPlayer.tsx)
 
----
+### Gaps Identified & Resolved
 
-## 3. GPL-3.0 Compliance Plan
-
-Because `truelockmc/streambert` is licensed under **GNU General Public License v3.0 (`GPL-3.0`)**:
-
-1. **Attribution & Notices:** Created [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) documenting upstream repository (`https://github.com/truelockmc/streambert`, `v2.7.0`), original author/copyright notice, `GPL-3.0` license terms, and the list of adapted files.
-2. **Per-File Headers:** Added `SPDX-License-Identifier: GPL-3.0-or-later` and adaptation notices to:
-   - [StreambertSubtitleService.ts](../apps/backend/src/providers/streambert/StreambertSubtitleService.ts)
-   - [StreambertEpisodeMapper.ts](../apps/backend/src/providers/streambert/StreambertEpisodeMapper.ts)
-   - [StreambertSourceProvider.ts](../apps/backend/src/providers/streambert/StreambertSourceProvider.ts)
-3. **Excluded Content:** No proprietary/unauthorized pirate streaming domains or scraped embed scripts from Streambert were bundled.
+1. **Template Expansion vs. Actual Probing (`StreambertSourceProvider.ts`):** Previously, `StreambertTemplateAdapter` expanded `{id}/{season}/{episode}` without probing the target URL. Upgraded it to probe endpoints (with SSRF redirect validation up to 3 hops), parse JSON stream manifests (`sources`/`streams`/`subtitles`), verify direct media streams (`mp4`/`webm`/`hls`) via `Content-Type`/`HEAD`/`Range`, and **honestly reject HTML embed pages (`text/html`)** (`status: 'rejected'`) instead of faking playable video.
+2. **Streambert Parameter Parity & Header Security (`StreambertSourceProvider.ts` & `server.ts`):** Added support for `idType: 'imdb' | 'tmdb' | 'kinopoisk' | 'anilist'`, `movieOnly`, `extraParams`, `playbackHeaders` (redacted from `GET /api/streambert/sources` and injected server-side into `POST /api/streaming/sessions`), and `PATCH /api/streambert/sources/:id` for enable/disable controls.
+3. **External MP4 Stream Proxying (`StreamingPlaybackService.ts`):** `proxySessionStream` previously called `Buffer.from(await upstream.arrayBuffer())` inside a 15-second `AbortSignal.timeout`, causing large external MP4s (e.g., 739 MB `archive.org` video) to time out. Replaced with `Readable.fromWeb(upstream.body)` chunked streaming + connection-only timeout + `Content-Range`/`Accept-Ranges`/`Content-Length` forwarding for instant HTTP `206` playback.
+4. **Episodic Public-Domain TV Resolution (`ProviderRegistry.ts`):** `InternetArchiveProvider` previously skipped all episodic queries (`seasonNumber`/`episodeNumber`). Updated `buildSourceQueryFromDetail` to pass `episodeTitle` and allowed `InternetArchiveProvider` to match verified public-domain episodes only when `episodeTitle` is present and matches both show + episode title (preserving the guard against false-positive feature-film matches).
+5. **Subtitle Enrichment (`MediaDetailPage.tsx`):** Wired `api.getStreambertSubtitles` (`/api/streambert/subtitles`) into `handlePlayInternal` as a best-effort enrichment when a resolved source has no embedded subtitle tracks.
 
 ---
 
-## 4. Components Ported & Wired
+## 3. Strategic Recommendation & GPL-3.0 Compliance
 
-1. **[StreambertSubtitleService.ts](../apps/backend/src/providers/streambert/StreambertSubtitleService.ts)**
-   - `extractFirstSubtitleFromZip(buf)`: Pure-Node ZIP central/local entry parser supporting stored (`0`) and deflate (`8`) entries with a 10 MB decompressed size guard against zip bombs.
-   - `extractSubtitleLang(rawUrl)`: Extracts 2–3 letter language codes from subtitle filenames/URLs.
-   - `StreambertSubtitleService.searchSubtitles(...)`: Queries Wyzie (`subs.wyzie.ru` / `sub.wyzie.io`) and SubDL (`api.subdl.com`) safely.
-2. **[StreambertEpisodeMapper.ts](../apps/backend/src/providers/streambert/StreambertEpisodeMapper.ts)**
-   - `EPISODE_GROUP_IDS`, `buildEpisodeGroupMap(groupData)`, and `applyEpisodeMapping(season, episode, groupMap)`.
-3. **[StreambertSourceProvider.ts](../apps/backend/src/providers/streambert/StreambertSourceProvider.ts)**
-   - `StreambertTemplateAdapter implements MediaProviderAdapter`: Resolves movie and TV streams from user-configured authorized templates (`{id}`, `{season}`, `{episode}`), validates `idType` (`imdb` | `tmdb`), enforces `assertSafeRemoteUrl` unless `trustedLocal: true`, and integrates directly with `ProviderRegistry` and `SourceResolver`.
-4. **[server.ts](../apps/backend/src/server.ts)**
-   - Startup hydration of persisted `type: 'streambert'` rows from `media_providers` into `providerRegistry`.
-   - API endpoints:
-     - `GET /api/streambert/subtitles`
-     - `GET /api/streambert/sources`
-     - `POST /api/streambert/sources`
-     - `DELETE /api/streambert/sources/:id`
-5. **[streambert_adoption.test.ts](../apps/backend/src/streambert_adoption.test.ts)**
-   - Automated test suite covering ZIP subtitle extraction, episode group mapping, template persistence/resolution (movie & TV), SSRF guard, and `/api/streambert/subtitles`.
+- **Recommendation:** **Hybrid Option B + C** (do not fork Streambert as an Electron-only app; keep Happy Happy's TypeScript monorepo and integrate Streambert's legal, reusable subsystems).
+- **GPL-3.0 Notices:** [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) and `SPDX-License-Identifier: GPL-3.0-or-later` headers in all ported files under `apps/backend/src/providers/streambert/`.
 
 ---
 
-## 5. Verification & Test Results
+## 4. Verification Results (Automated + Live Browser)
 
-Verified after the final edits:
-
-- **Full Monorepo Build (`npm run build`):** Exited with code `0` across `@happy-happy/shared`, `@happy-happy/db`, `@happy-happy/backend`, `@happy-happy/web`, and `@happy-happy/desktop`.
-- **Shared Test Suite (`npm test --workspace=@happy-happy/shared`):** `11` passed, `0` failed (`4` suites).
-- **Backend Test Suite (`npm test --workspace=@happy-happy/backend`):** `57` passed, `0` failed, `1` skipped (`TEST_POSTGRES_URL not set; skipping live external PostgreSQL test`) across `9` suites, including:
+### Automated Suites (All Passing After Final Edits)
+- **Full Monorepo Build (`npm run build`):** Passed (`@happy-happy/shared`, `@happy-happy/db`, `@happy-happy/backend`, `@happy-happy/web`, `@happy-happy/desktop`).
+- **`@happy-happy/shared` Tests:** `11` passed, `0` failed (`4` suites).
+- **`@happy-happy/backend` Tests:** `57` passed, `0` failed, `1` skipped (`TEST_POSTGRES_URL not set; skipping live external PostgreSQL test`) across `9` suites, including:
   - `Streambert Subtitle ZIP extractor & language parser`
   - `Streambert EpisodeGroupMapper maps TMDB numbering to streaming order`
-  - `Streambert Template Provider & Subtitles API: persistence, movie/TV resolution, SSRF guard`
-- **Live Server Check:** Restarted `@happy-happy/backend` on `http://127.0.0.1:4000` and verified `GET /api/health` (`status: "ok"`) and `GET /api/streambert/sources` (`{"sources":[]}`).
+  - `Streambert Template Provider & Subtitles API: probing, JSON manifest, HTML embed rejection, headers, enable/disable, persistence`
+
+### Live Browser End-to-End Verification (`http://localhost:5173`)
+
+1. **External Movie — `Night of the Living Dead` (1968, `imdb:tt0063350`):**
+   - **Source Discovery:** `Internet Archive (Public Domain)` returned `720p • MP4` (`h264`, `aac`, `960x720`, `1077 kbps`, `739 MB`, `archive.org` URL).
+   - **Playback Session & Streaming:** `POST /api/streaming/sessions` created `sess_0d92796810f45feeb38db634` (`mode: "native"`). `GET /api/streaming/sessions/.../stream` returned **HTTP `206` Partial Content**.
+   - **Live Playback:** Video rendered and advanced smoothly (`0:00` → `0:14 / 1:35:51`, `Buffer ahead: 2.6s`, `Dropped frames: 0`, `POST /api/progress` `200`).
+2. **External TV Episode — `Sherlock Holmes` (1954, `tvmaze:22618`) `S01E01` (`The Case of the Cunningham Heritage`):**
+   - **Source Discovery:** `Internet Archive (Public Domain)` returned `480p • MP4` (`h264`, `aac`, `384x240`, `582 kbps`, `113 MB` and `154 MB` variants) plus **2 English `.vtt` subtitle tracks** proxied via `/api/subtitles/proxy`.
+   - **Playback Session & Streaming:** `POST /api/streaming/sessions` created `sess_3b1a1e8113d58c158188d2bc` (`mode: "native"`). `GET /api/streaming/sessions/.../stream` returned **HTTP `206` Partial Content**.
+   - **Live Playback:** Video rendered and advanced smoothly (`0:13 / 27:05`, `Buffer ahead: 48.7s`, `POST /api/progress` `200`).
 
 ---
 
-## 6. Remaining Limitations
+## 5. Remaining Limitations
 
-- **No Bundled Unauthorized Streaming Hosters:** Streambert's hardcoded pirate embed domains are intentionally excluded; users must configure their own authorized `streambert` template URLs, Stremio-compatible addons, Jellyfin, Local Media Library, IPTV, or Internet Archive sources.
-- **External Subtitle APIs:** Live Wyzie/SubDL subtitle lookups depend on outbound network availability and optional user-provided API keys.
-- **External PostgreSQL Test:** The PostgreSQL integration test was skipped locally because `TEST_POSTGRES_URL` is not configured in this environment (the app runs on PGlite by default).
+- **Hardcoded `PLAYER_SOURCES` Excluded:** All 10 upstream Streambert embed/scraper domains remain excluded due to copyright/authorization and `webRequest` interception requirements. Users who have authorized endpoints can register them via `POST /api/streambert/sources` (supporting JSON manifests or direct `mp4`/`webm`/`hls` streams).
+- **External Subtitle API Keys:** Live `Wyzie` (`subs.wyzie.ru`) returned `HTTP 401` without an API key during browser verification, and `SubDL` requires a `subdlApiKey`. Sources with embedded/archive `.vtt`/`.srt` tracks (such as `Sherlock Holmes` `S01E01`) load subtitles via `/api/subtitles/proxy`.
+- **External PostgreSQL Test:** Skipped locally (`TEST_POSTGRES_URL` not set; PGlite is active).

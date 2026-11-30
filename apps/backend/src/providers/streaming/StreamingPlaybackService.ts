@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import type { SubtitleTrack, VideoFormat, VideoResolution } from '@happy-happy/shared';
 import { AddonValidationService } from '../addons/AddonValidationService.js';
 import type { StreamingSessionManager } from './StreamingSessionManager.js';
@@ -69,7 +70,7 @@ export class StreamingPlaybackService {
     status: number;
     contentType: string;
     headers: Record<string, string>;
-    body: Buffer | string;
+    body: Readable | Buffer | string;
   }> {
     const session = this.sessionManager.getSession(sessionId);
     if (!session) {
@@ -92,11 +93,18 @@ export class StreamingPlaybackService {
         reqHeaders.Range = rangeHeader;
       }
 
-      const res = await fetch(currentUrl.toString(), {
-        headers: reqHeaders,
-        redirect: 'manual',
-        signal: AbortSignal.timeout(15000),
-      });
+      const controller = new AbortController();
+      const connectTimer = setTimeout(() => controller.abort(new Error('Upstream connection timed out')), 15000);
+      let res: Response;
+      try {
+        res = await fetch(currentUrl.toString(), {
+          headers: reqHeaders,
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(connectTimer);
+      }
 
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get('location');
@@ -161,6 +169,15 @@ export class StreamingPlaybackService {
     for (const h of ['content-range', 'accept-ranges', 'content-length']) {
       const val = upstream.headers.get(h);
       if (val) outHeaders[h] = val;
+    }
+
+    if (upstream.body) {
+      return {
+        status: upstream.status,
+        contentType,
+        headers: outHeaders,
+        body: Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]),
+      };
     }
 
     const buf = Buffer.from(await upstream.arrayBuffer());

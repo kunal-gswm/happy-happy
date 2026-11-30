@@ -504,6 +504,22 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
             return false;
           }
         });
+        if (!allowTrustedLocal) {
+          const sbRows = await dbContext.db
+            .select()
+            .from(mediaProviders)
+            .where(eq(mediaProviders.type, 'streambert'));
+          allowTrustedLocal = sbRows.some((r) => {
+            if (!r.enabled) return false;
+            const cfg = r.configJson as { trustedLocal?: boolean; movieUrlTemplate?: string } | null;
+            if (!cfg?.trustedLocal || !cfg.movieUrlTemplate) return false;
+            try {
+              return new URL(cfg.movieUrlTemplate.replace(/\{[^}]+\}/g, '1')).origin === targetOrigin;
+            } catch {
+              return false;
+            }
+          });
+        }
       } catch {
         allowTrustedLocal = false;
       }
@@ -1152,11 +1168,29 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
     try {
       const addons = await addonRegistry.listAddons();
       const matchedAddon = addons.find((a) => a.id === body.providerId);
-      const trustedLocal = Boolean(matchedAddon?.enabled && matchedAddon?.trustedLocal);
+      let trustedLocal = Boolean(matchedAddon?.enabled && matchedAddon?.trustedLocal);
+      let playbackHeaders: Record<string, string> | undefined;
+
+      if (body.providerId.startsWith('streambert:')) {
+        const sbRows = await dbContext.db
+          .select()
+          .from(mediaProviders)
+          .where(eq(mediaProviders.id, body.providerId));
+        const cfg = sbRows[0]?.configJson as
+          | { trustedLocal?: boolean; playbackHeaders?: Record<string, string> }
+          | undefined;
+        if (sbRows[0]?.enabled && cfg?.trustedLocal) {
+          trustedLocal = true;
+        }
+        if (cfg?.playbackHeaders) {
+          playbackHeaders = cfg.playbackHeaders;
+        }
+      }
 
       const session = await streamingPlayback.createPlaybackSession({
         ...body,
         trustedLocal,
+        playbackHeaders,
       });
       return { session };
     } catch (err) {
@@ -1221,12 +1255,20 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
       .from(mediaProviders)
       .where(eq(mediaProviders.type, 'streambert'));
     return {
-      sources: rows.map((r) => ({
-        id: r.id,
-        name: r.name,
-        enabled: r.enabled,
-        ...(r.configJson as Record<string, unknown>),
-      })),
+      sources: rows.map((r) => {
+        const cfg = { ...(r.configJson as Record<string, unknown>) };
+        const hasPlaybackHeaders = Boolean(
+          cfg.playbackHeaders && Object.keys(cfg.playbackHeaders as Record<string, string>).length > 0
+        );
+        delete cfg.playbackHeaders;
+        return {
+          ...cfg,
+          id: r.id,
+          name: r.name,
+          enabled: r.enabled,
+          hasPlaybackHeaders,
+        };
+      }),
     };
   });
 
@@ -1234,12 +1276,15 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
     const body = z
       .object({
         name: z.string().min(1),
-        idType: z.enum(['imdb', 'tmdb']).default('imdb'),
+        idType: z.enum(['imdb', 'tmdb', 'kinopoisk', 'anilist']).default('imdb'),
+        movieOnly: z.boolean().optional(),
         movieUrlTemplate: z.string().min(1),
-        tvUrlTemplate: z.string().min(1),
+        tvUrlTemplate: z.string().default(''),
         trustedLocal: z.boolean().optional(),
         langParam: z.string().optional(),
         defaultLang: z.string().optional(),
+        extraParams: z.record(z.string()).optional(),
+        playbackHeaders: z.record(z.string()).optional(),
       })
       .parse(req.body);
 
@@ -1250,10 +1295,13 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
       enabled: true,
       trustedLocal: Boolean(body.trustedLocal),
       idType: body.idType,
+      movieOnly: Boolean(body.movieOnly),
       movieUrlTemplate: body.movieUrlTemplate.trim(),
       tvUrlTemplate: body.tvUrlTemplate.trim(),
       langParam: body.langParam,
       defaultLang: body.defaultLang,
+      extraParams: body.extraParams,
+      playbackHeaders: body.playbackHeaders,
     };
 
     await dbContext.db
@@ -1271,6 +1319,7 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
         target: mediaProviders.id,
         set: {
           name: tpl.name,
+          enabled: true,
           baseUrl: tpl.movieUrlTemplate,
           configJson: tpl as unknown as Record<string, unknown>,
         },
@@ -1278,7 +1327,35 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
 
     providerRegistry.register(new StreambertTemplateAdapter(tpl));
     sourceResolver.invalidate();
-    return { source: tpl };
+    const { playbackHeaders: _hidden, ...publicTpl } = tpl;
+    return {
+      source: {
+        ...publicTpl,
+        hasPlaybackHeaders: Boolean(tpl.playbackHeaders && Object.keys(tpl.playbackHeaders).length > 0),
+      },
+    };
+  });
+
+  app.patch('/api/streambert/sources/:id', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const decoded = decodeURIComponent(id);
+    const body = z.object({ enabled: z.boolean() }).parse(req.body);
+
+    const rows = await dbContext.db
+      .select()
+      .from(mediaProviders)
+      .where(eq(mediaProviders.id, decoded));
+    if (rows.length === 0) {
+      return reply.code(404).send({ error: 'Streambert source not found' });
+    }
+    const cfg = { ...(rows[0]!.configJson as Record<string, unknown>), enabled: body.enabled };
+    await dbContext.db
+      .update(mediaProviders)
+      .set({ enabled: body.enabled, configJson: cfg })
+      .where(eq(mediaProviders.id, decoded));
+    await providerRegistry.setProviderEnabled(decoded, body.enabled);
+    sourceResolver.invalidate();
+    return { ok: true, id: decoded, enabled: body.enabled };
   });
 
   app.delete('/api/streambert/sources/:id', async (req) => {
