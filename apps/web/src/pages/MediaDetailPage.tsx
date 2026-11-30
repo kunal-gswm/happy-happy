@@ -356,6 +356,22 @@ export function MediaDetailPage() {
           onPreviousEpisode={selectedEpisode ? () => void handleStepEpisode(-1) : undefined}
           onNextEpisode={selectedEpisode ? () => void handleStepEpisode(1) : undefined}
           onOpenVlc={() => handleOpenVlc(activePlayer.source, activePlayer.variant)}
+          onFallbackSource={(() => {
+            const allTargets = (resolution?.sources || []).flatMap((s) =>
+              s.variants.map((v) => ({ source: s, variant: v }))
+            );
+            const idx = allTargets.findIndex(
+              (t) =>
+                t.source.providerId === activePlayer.source.providerId &&
+                t.variant.id === activePlayer.variant.id
+            );
+            if (allTargets.length > 1) {
+              const next = allTargets[(idx + 1) % allTargets.length]!;
+              return () => void handlePlayInternal(next.source, next.variant);
+            }
+            return undefined;
+          })()}
+          fallbackSourceLabel="Switch Source"
           onProgress={(pos, dur) => {
             void api.saveProgress({
               mediaId: detail.id,

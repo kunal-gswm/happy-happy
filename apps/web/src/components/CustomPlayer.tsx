@@ -28,6 +28,8 @@ interface CustomPlayerProps {
   onNextEpisode?: () => void;
   onPreviousEpisode?: () => void;
   onOpenVlc?: () => void;
+  onFallbackSource?: () => void;
+  fallbackSourceLabel?: string;
   channelLogoUrl?: string;
   subtitleText?: string;
 }
@@ -51,6 +53,8 @@ export function CustomPlayer({
   onNextEpisode,
   onPreviousEpisode,
   onOpenVlc,
+  onFallbackSource,
+  fallbackSourceLabel,
   channelLogoUrl,
   subtitleText,
 }: CustomPlayerProps) {
@@ -85,11 +89,13 @@ export function CustomPlayer({
   const [bufferedSec, setBufferedSec] = useState(0);
   const [hlsLevels, setHlsLevels] = useState<Array<{ index: number; label: string }>>([]);
   const [selectedHlsLevel, setSelectedHlsLevel] = useState<number>(-1);
+  const [upNextDismissed, setUpNextDismissed] = useState(false);
 
   useEffect(() => {
     setActiveVariant(initialVariant || source.variants[0]);
     setActiveSubtitle(source.subtitles[0] ?? null);
     setPlaybackError(null);
+    setUpNextDismissed(false);
   }, [source, initialVariant]);
 
   const resetHideTimer = useCallback(() => {
@@ -117,6 +123,17 @@ export function CustomPlayer({
     const src = activeVariant.streamUrl;
     const isHls = activeVariant.format === 'hls' || src.includes('.m3u8');
     let onLoaded: (() => void) | null = null;
+    let hlsRecoveries = 0;
+    const MAX_HLS_RECOVERIES = 1;
+    const attemptPlay = () => {
+      void video.play().catch((err: unknown) => {
+        if (err instanceof Error && err.name === 'NotAllowedError' && !video.muted) {
+          video.muted = true;
+          setMuted(true);
+          void video.play().catch(() => {});
+        }
+      });
+    };
     const loadTimeout = window.setTimeout(() => {
       setIsLoading(false);
     }, 15000);
@@ -150,10 +167,23 @@ export function CustomPlayer({
           );
         }
         if (!isLive && initialPositionSeconds > 1) video.currentTime = initialPositionSeconds;
-        void video.play().catch(() => {});
+        attemptPlay();
       });
       hls.on(Hls.Events.ERROR, (_evt, data) => {
         if (data.fatal) {
+          if (hlsRecoveries < MAX_HLS_RECOVERIES) {
+            const status = (data.response as { code?: number } | undefined)?.code ?? 0;
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR && data.details !== 'manifestParsingError') {
+              hlsRecoveries += 1;
+              hls.recoverMediaError();
+              return;
+            }
+            if (data.type === Hls.ErrorTypes.NETWORK_ERROR && ![401, 403, 404].includes(status)) {
+              hlsRecoveries += 1;
+              hls.startLoad();
+              return;
+            }
+          }
           setIsLoading(false);
           setPlaying(false);
           setPlaybackError(`Stream error: ${data.details}. Try retrying, switching quality, or opening in VLC.`);
@@ -169,7 +199,7 @@ export function CustomPlayer({
         if (initialPositionSeconds > 1 && video.currentTime < 1) {
           video.currentTime = initialPositionSeconds;
         }
-        void video.play().catch(() => {});
+        attemptPlay();
       };
       video.addEventListener('loadedmetadata', onLoaded, { once: true });
     }
@@ -400,13 +430,21 @@ export function CustomPlayer({
       {playbackError && (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0E1013]/90 p-6 text-center">
           <p className="max-w-md text-[14px] text-[#CE8585]">{playbackError}</p>
-          <div className="mt-4 flex gap-3">
+          <div className="mt-4 flex flex-wrap justify-center gap-3">
             <button
               onClick={() => setReloadNonce((n) => n + 1)}
               className="neu-btn rounded-[10px] px-4 py-2 text-[13px] font-semibold text-[#F0F1F3]"
             >
               Retry
             </button>
+            {onFallbackSource && (
+              <button
+                onClick={onFallbackSource}
+                className="neu-btn rounded-[10px] px-4 py-2 text-[13px] font-semibold text-[#A8B9D1]"
+              >
+                {fallbackSourceLabel || 'Switch Source'}
+              </button>
+            )}
             {onOpenVlc && (
               <button
                 onClick={onOpenVlc}
@@ -418,6 +456,31 @@ export function CustomPlayer({
           </div>
         </div>
       )}
+
+      {/* Up Next Episode Countdown (adapted from muffin-monorepo MinimalPlayer) */}
+      {onNextEpisode &&
+        !isLive &&
+        !playbackError &&
+        !upNextDismissed &&
+        duration > 30 &&
+        duration - currentTime > 0 &&
+        duration - currentTime <= 15 && (
+          <div className="neu-elevated absolute bottom-20 left-5 z-20 flex items-center gap-4 rounded-[14px] px-4 py-3 text-[13px] text-[#F0F1F3]">
+            <span>Up Next in {Math.max(1, Math.ceil(duration - currentTime))}s</span>
+            <button
+              onClick={onNextEpisode}
+              className="neu-btn-accent rounded-[8px] px-3 py-1.5 text-[12px] font-semibold"
+            >
+              Play Next
+            </button>
+            <button
+              onClick={() => setUpNextDismissed(true)}
+              className="text-[12px] text-[#A0A5AD] hover:text-[#F0F1F3]"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
 
       {/* Floating Settings Panel */}
       {showSettings && (
