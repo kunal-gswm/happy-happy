@@ -31,6 +31,13 @@ import { StreamingProviderRegistry } from './providers/streaming/StreamingProvid
 import { StreamingSessionManager } from './providers/streaming/StreamingSessionManager.js';
 import { StreamingSourceResolver } from './providers/streaming/StreamingSourceResolver.js';
 import { StreamingSubtitleService } from './providers/streaming/StreamingSubtitleService.js';
+import { StreambertSubtitleService } from './providers/streambert/StreambertSubtitleService.js';
+import {
+  StreambertTemplateAdapter,
+  type StreambertSourceTemplate,
+} from './providers/streambert/StreambertSourceProvider.js';
+import { mediaProviders } from '@happy-happy/db';
+import { eq } from 'drizzle-orm';
 import { SearchService } from './services/SearchService.js';
 import { SourceResolver } from './services/SourceResolver.js';
 import { SubtitleService } from './services/SubtitleService.js';
@@ -138,6 +145,26 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
   const streamingSubtitle = new StreamingSubtitleService(subtitle);
   const streamingSessions = new StreamingSessionManager();
   const streamingPlayback = new StreamingPlaybackService(streamingSessions, streamingSubtitle);
+  const streambertSubtitles = new StreambertSubtitleService();
+
+  // Restore persisted Streambert source templates into ProviderRegistry
+  const savedStreambertRows = await dbContext.db
+    .select()
+    .from(mediaProviders)
+    .where(eq(mediaProviders.type, 'streambert'));
+  for (const row of savedStreambertRows) {
+    const cfg = row.configJson as unknown as StreambertSourceTemplate | undefined;
+    if (cfg && cfg.movieUrlTemplate && cfg.tvUrlTemplate) {
+      providerRegistry.register(
+        new StreambertTemplateAdapter({
+          ...cfg,
+          id: row.id,
+          name: row.name,
+          enabled: row.enabled,
+        })
+      );
+    }
+  }
   const ffmpeg = new FFmpegService(config.tempProcessingDir);
   await ffmpeg.init();
   const vlc = new VLCIntegrationService(config.vlcPath);
@@ -1166,6 +1193,101 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
         .code(400)
         .send({ error: err instanceof Error ? err.message : 'Session stream failed' });
     }
+  });
+
+  // -------------------- Streambert Adapted Subtitles & Source Templates --------------------
+  app.get('/api/streambert/subtitles', async (req) => {
+    const q = req.query as {
+      tmdbId?: string;
+      imdbId?: string;
+      mediaType?: 'movie' | 'tv';
+      season?: string;
+      episode?: string;
+      language?: string;
+    };
+    return streambertSubtitles.searchSubtitles({
+      tmdbId: q.tmdbId,
+      imdbId: q.imdbId,
+      mediaType: q.mediaType === 'tv' ? 'tv' : 'movie',
+      season: q.season ? Number(q.season) : undefined,
+      episode: q.episode ? Number(q.episode) : undefined,
+      language: q.language,
+    });
+  });
+
+  app.get('/api/streambert/sources', async () => {
+    const rows = await dbContext.db
+      .select()
+      .from(mediaProviders)
+      .where(eq(mediaProviders.type, 'streambert'));
+    return {
+      sources: rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        enabled: r.enabled,
+        ...(r.configJson as Record<string, unknown>),
+      })),
+    };
+  });
+
+  app.post('/api/streambert/sources', async (req) => {
+    const body = z
+      .object({
+        name: z.string().min(1),
+        idType: z.enum(['imdb', 'tmdb']).default('imdb'),
+        movieUrlTemplate: z.string().min(1),
+        tvUrlTemplate: z.string().min(1),
+        trustedLocal: z.boolean().optional(),
+        langParam: z.string().optional(),
+        defaultLang: z.string().optional(),
+      })
+      .parse(req.body);
+
+    const id = `streambert:${crypto.createHash('sha1').update(`${body.name}:${body.movieUrlTemplate}`).digest('hex').slice(0, 10)}`;
+    const tpl: StreambertSourceTemplate = {
+      id,
+      name: body.name.trim(),
+      enabled: true,
+      trustedLocal: Boolean(body.trustedLocal),
+      idType: body.idType,
+      movieUrlTemplate: body.movieUrlTemplate.trim(),
+      tvUrlTemplate: body.tvUrlTemplate.trim(),
+      langParam: body.langParam,
+      defaultLang: body.defaultLang,
+    };
+
+    await dbContext.db
+      .insert(mediaProviders)
+      .values({
+        id,
+        name: tpl.name,
+        type: 'streambert',
+        enabled: true,
+        priority: 78,
+        baseUrl: tpl.movieUrlTemplate,
+        configJson: tpl as unknown as Record<string, unknown>,
+      })
+      .onConflictDoUpdate({
+        target: mediaProviders.id,
+        set: {
+          name: tpl.name,
+          baseUrl: tpl.movieUrlTemplate,
+          configJson: tpl as unknown as Record<string, unknown>,
+        },
+      });
+
+    providerRegistry.register(new StreambertTemplateAdapter(tpl));
+    sourceResolver.invalidate();
+    return { source: tpl };
+  });
+
+  app.delete('/api/streambert/sources/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const decoded = decodeURIComponent(id);
+    providerRegistry.unregister?.(decoded);
+    await dbContext.db.delete(mediaProviders).where(eq(mediaProviders.id, decoded));
+    sourceResolver.invalidate();
+    return { ok: true };
   });
 
   return {

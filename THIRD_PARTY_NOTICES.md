@@ -1,25 +1,25 @@
-# Third-Party Notices & Licenses — Happy Happy
+# Third-Party Notices & License Attributions
 
-Happy Happy bundles or depends on the following third-party software components:
+## Streambert (`truelockmc/streambert`)
 
-## 1. FFmpeg (`ffmpeg-static` 6.1.1-essentials_build)
-- **License**: GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
-- **Copyright**: Copyright (c) 2000-2023 the FFmpeg developers; Windows binary build by gyan.dev
-- **Source Code**: Corresponding source code and build configuration for FFmpeg are available at:
-  - https://ffmpeg.org/download.html
-  - https://www.gyan.dev/ffmpeg/builds/
-- **Notice**: FFmpeg is redistributed unmodified as an external executable in `resources/bin/ffmpeg.exe` (`GPL-3.0-or-later`). Under the terms of the GPLv3, you are entitled to receive the corresponding source code for FFmpeg.
+- **Upstream Repository:** https://github.com/truelockmc/streambert
+- **Version Inspected:** `2.7.0`
+- **Author / Copyright:** `truelockmc` (`anonyson@proton.me`)
+- **License:** GNU General Public License v3.0 (`GPL-3.0`)
 
-## 2. FFprobe (`ffprobe-static` 4.0.2)
-- **Wrapper License**: MIT License
-- **Binary License**: FFmpeg LGPL/GPL (`https://ffmpeg.org/legal.html`)
+### Adapted / Reused Components in Happy Happy
+The following files in `apps/backend/src/providers/streambert/` incorporate and adapt logic from `truelockmc/streambert` under the terms of `GPL-3.0`:
 
-## 3. Electron (`35.7.5`)
-- **License**: MIT License
-- **Copyright**: Copyright (c) Electron contributors / GitHub Inc.
+1. `apps/backend/src/providers/streambert/StreambertSubtitleService.ts`
+   - Adapted from `src/ipc/subtitles.js` (Wyzie & SubDL subtitle search, `extractFirstSubtitleFromZip` with 10 MB zip-bomb guard, and `extractSubtitleLang`).
+   - Modified for TypeScript, Fastify backend integration, and Happy Happy `SubtitleTrack` normalization.
+2. `apps/backend/src/providers/streambert/StreambertEpisodeMapper.ts`
+   - Adapted from `src/utils/episodeMappings.js` (`EPISODE_GROUP_IDS`, `buildEpisodeGroupMap`, `applyEpisodeMapping`).
+   - Modified for TypeScript and Happy Happy `MediaSourceQuery` season/episode mapping.
+3. `apps/backend/src/providers/streambert/StreambertSourceProvider.ts`
+   - Adapted from `src/utils/api.js` (`PLAYER_SOURCES` URL-template resolution pattern with `{id}`, `{season}`, `{episode}`, `idType`, `langParam`, `colorParam`).
+   - Modified to require explicit user-configured authorized templates instead of bundling third-party embed hosters, and to implement Happy Happy's `IStreamingProvider` / `MediaProviderAdapter` interfaces.
 
-## 4. PGlite (`@electric-sql/pglite`) & Drizzle ORM
-- **License**: Apache-2.0 License
-
-## 5. React, Vite, Fastify, Framer Motion, Lucide, Tailwind CSS, hls.js
-- **Licenses**: MIT / Apache-2.0 Licenses
+### GPL-3.0 Compliance
+- All adapted files preserve upstream copyright and `GPL-3.0` notices.
+- If compiled binaries of the combined work are distributed, corresponding source code must be made available under `GPL-3.0`.
