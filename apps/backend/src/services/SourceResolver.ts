@@ -90,7 +90,12 @@ export class SourceResolver {
     results.forEach((res, idx) => {
       const provider = enabled[idx];
       if (res.status === 'fulfilled') {
-        sources.push(...res.value.sources);
+        const verified = res.value.sources.filter(
+          (s) =>
+            (!s.identityStatus || s.identityStatus === 'VERIFIED_MATCH') &&
+            s.mediaIdentityVerified !== false
+        );
+        sources.push(...verified);
         const diag = res.value.diagnostic;
         diagnostics.push({
           ...diag,

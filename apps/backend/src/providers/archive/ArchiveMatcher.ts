@@ -1,4 +1,4 @@
-import type { ContentCategory } from '@happy-happy/shared';
+import type { ContentCategory, IdentityValidationStatus } from '@happy-happy/shared';
 
 export type MatchOutcome = 'ACCEPT' | 'REJECT' | 'LOW_CONFIDENCE';
 
@@ -11,6 +11,7 @@ export interface ArchiveMatchQuery {
   year?: number;
   category?: ContentCategory;
   genres?: string[];
+  directors?: string[];
   expectedRuntimeMinutes?: number;
   seasonNumber?: number;
   episodeNumber?: number;
@@ -24,13 +25,32 @@ export interface ArchiveCandidateMetadata {
   mediatype?: string;
   subjects?: string[];
   description?: string;
+  director?: string;
+  creator?: string | string[];
 }
 
 export interface ArchiveMatchResult {
   outcome: MatchOutcome;
+  identityStatus: IdentityValidationStatus;
   confidence: number;
   reason: string;
   matchedTitle?: string;
+  matchedYear?: number;
+}
+
+export function extractYearFromTitle(raw: string): number | undefined {
+  if (!raw) return undefined;
+  const bracketed = raw.match(/(?:\(|\[)\s*((?:18\d{2}|19\d{2}|20[0-3]\d))\s*(?:\)|\])/);
+  if (bracketed) {
+    const y = Number(bracketed[1]);
+    if (y >= 1888 && y <= 2035) return y;
+  }
+  const trailing = raw.match(/(?:^|\s|[-–:])((?:18\d{2}|19\d{2}|20[0-3]\d))$/);
+  if (trailing) {
+    const y = Number(trailing[1]);
+    if (y >= 1888 && y <= 2035) return y;
+  }
+  return undefined;
 }
 
 const DISQUALIFYING_EXTRA_TOKENS = new Set([
@@ -226,6 +246,7 @@ export function evaluateArchiveCandidate(
   if (bestTitle.outcome === 'REJECT') {
     return {
       outcome: 'REJECT',
+      identityStatus: 'REJECTED',
       confidence: bestTitle.score,
       reason: bestTitle.reason,
     };
@@ -240,37 +261,68 @@ export function evaluateArchiveCandidate(
     if (combinedMetaText.includes(kw) && !queryNorm.includes(kw)) {
       return {
         outcome: 'REJECT',
+        identityStatus: 'REJECTED',
         confidence: 0.1,
         reason: `Candidate appears to be a ${kw}, not the full title`,
       };
     }
   }
 
-  // Release year validation
+  // Release year validation (never accept missing year as verified for movies/adaptations)
+  const validQueryYear =
+    query.year && Number.isFinite(query.year) && query.year >= 1888 && query.year <= 2035
+      ? query.year
+      : undefined;
+  const extractedTitleYear = extractYearFromTitle(candidate.title);
+  const effectiveCandidateYear =
+    candidate.year && Number.isFinite(candidate.year) && candidate.year >= 1888 && candidate.year <= 2035
+      ? candidate.year
+      : extractedTitleYear;
+
   let confidence = bestTitle.score;
-  if (query.year && candidate.year) {
-    const diff = Math.abs(query.year - candidate.year);
+  const contentType = inferArchiveContentType(query);
+
+  if (validQueryYear && effectiveCandidateYear) {
+    const diff = Math.abs(validQueryYear - effectiveCandidateYear);
     if (diff > 2) {
       return {
         outcome: 'REJECT',
+        identityStatus: 'REJECTED',
         confidence: 0.15,
-        reason: `Release year mismatch: expected ${query.year}, got ${candidate.year}`,
+        reason: `Release year mismatch: expected ${validQueryYear}, got ${effectiveCandidateYear}`,
+        matchedYear: effectiveCandidateYear,
       };
     }
-  } else if (query.year && !candidate.year) {
-    confidence -= 0.06;
+  } else if (validQueryYear && !effectiveCandidateYear) {
+    return {
+      outcome: 'LOW_CONFIDENCE',
+      identityStatus: 'POSSIBLE_MATCH',
+      confidence: Math.min(confidence, 0.7),
+      reason: `Missing candidate release year; cannot verify version match against ${validQueryYear}`,
+      matchedTitle,
+    };
+  } else if (!validQueryYear && effectiveCandidateYear && contentType === 'movie') {
+    return {
+      outcome: 'LOW_CONFIDENCE',
+      identityStatus: 'POSSIBLE_MATCH',
+      confidence: Math.min(confidence, 0.72),
+      reason: `Missing requested release year; cannot confirm adaptation (${effectiveCandidateYear})`,
+      matchedTitle,
+      matchedYear: effectiveCandidateYear,
+    };
   }
 
   // Media-type-aware runtime validation
-  const contentType = inferArchiveContentType(query);
   const dur = candidate.durationSeconds;
 
   if (dur === undefined || !Number.isFinite(dur) || dur <= 0) {
     return {
       outcome: 'LOW_CONFIDENCE',
+      identityStatus: 'POSSIBLE_MATCH',
       confidence: Math.min(confidence, 0.72),
       reason: 'Missing runtime metadata; cannot verify full-length match',
       matchedTitle,
+      matchedYear: effectiveCandidateYear,
     };
   }
 
@@ -278,39 +330,49 @@ export function evaluateArchiveCandidate(
     if (dur < 40 * 60) {
       return {
         outcome: 'REJECT',
+        identityStatus: 'REJECTED',
         confidence: 0.15,
         reason: `Runtime ${(dur / 60).toFixed(1)}m is too short for a feature film (minimum 40m)`,
+        matchedYear: effectiveCandidateYear,
       };
     }
     if (query.expectedRuntimeMinutes && dur < query.expectedRuntimeMinutes * 60 * 0.55) {
       return {
         outcome: 'REJECT',
+        identityStatus: 'REJECTED',
         confidence: 0.2,
         reason: `Runtime ${(dur / 60).toFixed(1)}m contradicts expected ${query.expectedRuntimeMinutes}m`,
+        matchedYear: effectiveCandidateYear,
       };
     }
   } else if (contentType === 'documentary') {
     if (dur < 15 * 60) {
       return {
         outcome: 'REJECT',
+        identityStatus: 'REJECTED',
         confidence: 0.2,
         reason: `Runtime ${(dur / 60).toFixed(1)}m is too short for a documentary`,
+        matchedYear: effectiveCandidateYear,
       };
     }
   } else if (contentType === 'short') {
     if (dur < 30 || dur > 60 * 60) {
       return {
         outcome: 'REJECT',
+        identityStatus: 'REJECTED',
         confidence: 0.2,
         reason: `Runtime ${(dur / 60).toFixed(1)}m is outside plausible short-film range`,
+        matchedYear: effectiveCandidateYear,
       };
     }
   } else if (contentType === 'series') {
     if (dur < 10 * 60) {
       return {
         outcome: 'REJECT',
+        identityStatus: 'REJECTED',
         confidence: 0.2,
         reason: `Runtime ${(dur / 60).toFixed(1)}m is too short for a TV episode`,
+        matchedYear: effectiveCandidateYear,
       };
     }
   }
@@ -318,16 +380,20 @@ export function evaluateArchiveCandidate(
   if (bestTitle.outcome === 'LOW_CONFIDENCE' || confidence < 0.85) {
     return {
       outcome: 'LOW_CONFIDENCE',
+      identityStatus: 'POSSIBLE_MATCH',
       confidence,
       reason: bestTitle.outcome === 'LOW_CONFIDENCE' ? bestTitle.reason : 'Insufficient metadata confidence',
       matchedTitle,
+      matchedYear: effectiveCandidateYear,
     };
   }
 
   return {
     outcome: 'ACCEPT',
+    identityStatus: 'VERIFIED_MATCH',
     confidence: Math.min(1, confidence),
     reason: bestTitle.reason,
     matchedTitle,
+    matchedYear: effectiveCandidateYear,
   };
 }

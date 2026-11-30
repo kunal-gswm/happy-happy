@@ -1162,8 +1162,15 @@ export async function buildApp(overrides: Partial<AppConfig> = {}): Promise<AppS
           )
           .optional(),
         modeOverride: z.enum(['native', 'embed']).optional(),
+        identityStatus: z.enum(['VERIFIED_MATCH', 'POSSIBLE_MATCH', 'REJECTED']).optional(),
       })
       .parse(req.body);
+
+    if (body.identityStatus && body.identityStatus !== 'VERIFIED_MATCH') {
+      return reply
+        .code(400)
+        .send({ error: `Cannot start playback session for ${body.identityStatus} candidate` });
+    }
 
     try {
       const addons = await addonRegistry.listAddons();

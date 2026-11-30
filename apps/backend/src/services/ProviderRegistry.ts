@@ -19,15 +19,18 @@ import { signMediaToken } from '../security/signedUrl.js';
 import {
   evaluateArchiveCandidate,
   evaluateTitleSimilarity,
+  extractYearFromTitle,
 } from '../providers/archive/ArchiveMatcher.js';
 
 export interface MediaSourceQuery {
   mediaId: string;
   title: string;
   originalTitle?: string;
+  alternateTitles?: string[];
   year?: number;
   category?: ContentCategory;
   genres?: string[];
+  directors?: string[];
   runtimeMinutes?: number;
   seasonNumber?: number;
   episodeNumber?: number;
@@ -233,7 +236,10 @@ export class InternetArchiveProvider implements MediaProviderAdapter {
 
       let prefetchedMeta: ArchiveMetaPayload | null = null;
       let matchConfidence = 0.95;
+      let matchedYear: number | undefined;
+      let identityReason = 'Verified archive match';
       let rejectedReasons: string[] = [];
+      let lastRejectedStatus: 'REJECTED' | 'POSSIBLE_MATCH' = 'REJECTED';
 
       if (!archiveId && (!isEpisodic || Boolean(query.episodeTitle))) {
         const cleanTitle = query.title.replace(/"/g, '');
@@ -242,7 +248,7 @@ export class InternetArchiveProvider implements MediaProviderAdapter {
           isEpisodic && cleanEpTitle
             ? `title:("${cleanTitle}" AND "${cleanEpTitle}") AND mediatype:(movies) AND format:(MPEG4 OR h.264)`
             : `title:("${cleanTitle}") AND mediatype:(movies) AND format:(MPEG4 OR h.264)`;
-        const searchUrl = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(searchQ)}&fl[]=identifier&fl[]=title&fl[]=year&rows=8&output=json`;
+        const searchUrl = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(searchQ)}&fl[]=identifier&fl[]=title&fl[]=year&sort[]=downloads+desc&rows=15&output=json`;
         const searchRes = await fetch(searchUrl, { signal: AbortSignal.timeout(10000) });
         if (searchRes.ok) {
           const json = (await searchRes.json()) as {
@@ -262,17 +268,19 @@ export class InternetArchiveProvider implements MediaProviderAdapter {
 
             if (bestTitleEval.outcome === 'REJECT') {
               rejectedReasons.push(bestTitleEval.reason);
+              lastRejectedStatus = 'REJECTED';
               continue;
             }
             const rawDocYear = Array.isArray(d.year) ? d.year[0] : d.year;
             const docYearMatch = rawDocYear ? String(rawDocYear).match(/\b(18\d{2}|19\d{2}|20\d{2})\b/) : null;
-            const docYear = docYearMatch ? Number(docYearMatch[1]) : undefined;
+            const docYear = docYearMatch ? Number(docYearMatch[1]) : extractYearFromTitle(candidateTitle);
             const validQueryYear =
               query.year && Number.isFinite(query.year) && query.year >= 1888 && query.year <= 2035
                 ? query.year
                 : undefined;
             if (validQueryYear && docYear && Math.abs(validQueryYear - docYear) > 2) {
               rejectedReasons.push(`Archive candidate year ${docYear} does not match requested year ${validQueryYear}`);
+              lastRejectedStatus = 'REJECTED';
               continue;
             }
 
@@ -306,9 +314,11 @@ export class InternetArchiveProvider implements MediaProviderAdapter {
               {
                 title: expectedMatchTitle,
                 originalTitle: query.originalTitle,
+                alternateTitles: query.alternateTitles,
                 year: query.year,
                 category: query.category,
                 genres: query.genres,
+                directors: query.directors,
                 expectedRuntimeMinutes: query.runtimeMinutes,
                 seasonNumber: isEpisodic && query.episodeTitle ? undefined : query.seasonNumber,
                 episodeNumber: isEpisodic && query.episodeTitle ? undefined : query.episodeNumber,
@@ -316,20 +326,23 @@ export class InternetArchiveProvider implements MediaProviderAdapter {
               {
                 identifier: d.identifier,
                 title: candMeta.metadata?.title || candidateTitle,
-                year: Number.isFinite(metaYear) ? metaYear : undefined,
+                year: Number.isFinite(metaYear) ? metaYear : extractYearFromTitle(candMeta.metadata?.title || candidateTitle),
                 durationSeconds: maxDurationSec,
                 mediatype: candMeta.metadata?.mediatype,
                 subjects,
               }
             );
 
-            if (decision.outcome === 'ACCEPT') {
+            if (decision.outcome === 'ACCEPT' && decision.identityStatus === 'VERIFIED_MATCH') {
               archiveId = d.identifier;
               prefetchedMeta = candMeta;
               matchConfidence = decision.confidence;
+              matchedYear = decision.matchedYear;
+              identityReason = decision.reason;
               break;
             } else {
-              rejectedReasons.push(`${decision.outcome}: ${decision.reason}`);
+              lastRejectedStatus = decision.identityStatus === 'POSSIBLE_MATCH' ? 'POSSIBLE_MATCH' : 'REJECTED';
+              rejectedReasons.push(`${decision.identityStatus}: ${decision.reason}`);
             }
           }
         }
@@ -342,7 +355,11 @@ export class InternetArchiveProvider implements MediaProviderAdapter {
             providerId: this.id,
             providerName: this.name,
             enabled: this.enabled,
-            status: rejectedReasons.length > 0 ? 'rejected' : 'no_match',
+            status: rejectedReasons.length > 0 && lastRejectedStatus === 'REJECTED' ? 'rejected' : 'no_match',
+            identityStatus: rejectedReasons.length > 0 ? lastRejectedStatus : undefined,
+            sourceDiscovered: rejectedReasons.length > 0,
+            mediaIdentityVerified: false,
+            playbackFormatSupported: false,
             available: false,
             lastValidation: new Date().toISOString(),
             failureReason:
@@ -488,6 +505,17 @@ export class InternetArchiveProvider implements MediaProviderAdapter {
         };
       }
 
+      const rawSourceYear = Array.isArray(meta.metadata?.year)
+        ? meta.metadata?.year[0]
+        : meta.metadata?.year;
+      const parsedSourceYearMatch = rawSourceYear
+        ? String(rawSourceYear).match(/\b(18\d{2}|19\d{2}|20\d{2})\b/)
+        : null;
+      const finalMatchedYear =
+        matchedYear ??
+        (parsedSourceYearMatch ? Number(parsedSourceYearMatch[1]) : undefined) ??
+        extractYearFromTitle(meta.metadata?.title || '');
+
       const source: PlayableSource = {
         id: `source:archive:${archiveId}`,
         providerId: this.id,
@@ -495,7 +523,13 @@ export class InternetArchiveProvider implements MediaProviderAdapter {
         providerType: 'archive',
         title: meta.metadata?.title || query.title,
         matchedTitle: meta.metadata?.title || query.title,
-        matchConfidence: 0.95,
+        matchedYear: finalMatchedYear,
+        matchConfidence: matchConfidence,
+        identityStatus: 'VERIFIED_MATCH',
+        identityReason,
+        sourceDiscovered: true,
+        mediaIdentityVerified: true,
+        playbackFormatSupported: true,
         licenseType: 'public_domain',
         variants,
         subtitles,
@@ -510,6 +544,12 @@ export class InternetArchiveProvider implements MediaProviderAdapter {
         diagnostic: {
           providerId: this.id,
           providerName: this.name,
+          identityStatus: 'VERIFIED_MATCH',
+          matchedTitle: source.matchedTitle,
+          matchedYear: finalMatchedYear,
+          sourceDiscovered: true,
+          mediaIdentityVerified: true,
+          playbackFormatSupported: true,
           resourceFormat: primary.format,
           resolution: primary.resolution,
           bitrateKbps: primary.bitrateKbps,
@@ -752,6 +792,7 @@ export function buildSourceQueryFromDetail(
     year: detail.releaseYear,
     category: detail.category,
     genres: detail.genres,
+    directors: detail.directors.map((d) => d.name),
     runtimeMinutes: ep?.runtimeMinutes ?? detail.runtimeMinutes,
     seasonNumber,
     episodeNumber,

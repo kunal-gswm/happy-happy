@@ -299,7 +299,13 @@ export function MediaDetailPage() {
   const poster = resolvePosterUrl(detail.artwork, detail.title, 'original');
   const backdrop = resolveBackdropUrl(detail.artwork) || poster;
   const activeSeasonObj = detail.seasons?.find((s) => s.seasonNumber === selectedSeason);
-  const primarySource = resolution?.sources[0];
+  const verifiedSources = (resolution?.sources || []).filter(
+    (s) =>
+      (!s.identityStatus || s.identityStatus === 'VERIFIED_MATCH') &&
+      s.mediaIdentityVerified !== false &&
+      s.available
+  );
+  const primarySource = verifiedSources[0];
   const primaryVariant = primarySource?.variants[0];
 
   return (
@@ -519,9 +525,9 @@ export function MediaDetailPage() {
 
         {resolvingSources ? (
           <div className="neu-raised h-28 animate-pulse rounded-[20px]" />
-        ) : resolution && resolution.sources.length > 0 ? (
+        ) : verifiedSources.length > 0 ? (
           <div className="space-y-4">
-            {resolution.sources.map((src) => (
+            {verifiedSources.map((src) => (
               <div key={src.id} className="neu-raised rounded-[20px] p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -529,7 +535,11 @@ export function MediaDetailPage() {
                       {src.providerName}
                     </div>
                     <div className="text-[12px] text-[#707782]">
-                      Matched: {src.matchedTitle} • License: {src.licenseType.replace('_', ' ')}
+                      Matched: {src.matchedTitle}
+                      {src.matchedYear && !src.matchedTitle.includes(String(src.matchedYear))
+                        ? ` (${src.matchedYear})`
+                        : ''}{' '}
+                      • License: {src.licenseType.replace('_', ' ')}
                     </div>
                   </div>
                   <span className="neu-recessed rounded-[8px] px-3 py-1 text-[12px] font-medium text-[#80B89B]">

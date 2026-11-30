@@ -133,3 +133,86 @@ test('InternetArchiveProvider live API: rejects Dishoom false-positive and accep
     assert.match(notld.sources[0]!.matchedTitle, /Night of the Living Dead/i);
   }
 });
+
+
+test('ArchiveMatcher Version Identity: Odyssey 2026 vs 1997, remakes, missing years, alternate titles', () => {
+  // 1. The Odyssey (2026) vs The Odyssey (1997) with explicit year -> REJECT
+  const odysseyExplicit = evaluateArchiveCandidate(
+    { title: 'The Odyssey', year: 2026, category: 'movie', expectedRuntimeMinutes: 150 },
+    { identifier: 'odyssey-1997', title: 'The Odyssey (1997)', year: 1997, durationSeconds: 10500 }
+  );
+  assert.equal(odysseyExplicit.outcome, 'REJECT');
+  assert.equal(odysseyExplicit.identityStatus, 'REJECTED');
+
+  // 2. The Odyssey (2026) vs The Odyssey (1997) when metadata.year is missing (only in title!) -> REJECT
+  const odysseyTitleYear = evaluateArchiveCandidate(
+    { title: 'The Odyssey', year: 2026, category: 'movie' },
+    { identifier: 'odyssey-1997-no-meta-year', title: 'The Odyssey (1997)', durationSeconds: 10500 }
+  );
+  assert.equal(odysseyTitleYear.outcome, 'REJECT');
+  assert.equal(odysseyTitleYear.identityStatus, 'REJECTED');
+  assert.equal(odysseyTitleYear.matchedYear, 1997);
+
+  // 3. The Odyssey (2026) vs Super Mario Odyssey: Jump from the Odyssey -> REJECT
+  const marioOdyssey = evaluateArchiveCandidate(
+    { title: 'The Odyssey', year: 2026, category: 'movie' },
+    { identifier: 'mario-odyssey', title: 'Super Mario Odyssey: Jump from the Odyssey', year: 2026, durationSeconds: 5400 }
+  );
+  assert.equal(marioOdyssey.outcome, 'REJECT');
+  assert.equal(marioOdyssey.identityStatus, 'REJECTED');
+
+  // 4. The Odyssey (1997) vs The Odyssey (1997) -> VERIFIED_MATCH
+  const odyssey1997 = evaluateArchiveCandidate(
+    { title: 'The Odyssey', year: 1997, category: 'movie', expectedRuntimeMinutes: 174 },
+    { identifier: 'odyssey-1997', title: 'The Odyssey (1997)', year: 1997, durationSeconds: 10440 }
+  );
+  assert.equal(odyssey1997.outcome, 'ACCEPT');
+  assert.equal(odyssey1997.identityStatus, 'VERIFIED_MATCH');
+  assert.equal(odyssey1997.matchedYear, 1997);
+
+  // 5. King Kong (2005) vs King Kong (1933) -> REJECT
+  const kingKong = evaluateArchiveCandidate(
+    { title: 'King Kong', year: 2005, category: 'movie' },
+    { identifier: 'king-kong-1933', title: 'King Kong (1933)', year: 1933, durationSeconds: 6000 }
+  );
+  assert.equal(kingKong.outcome, 'REJECT');
+  assert.equal(kingKong.identityStatus, 'REJECTED');
+
+  // 6. Dune (2021) vs Dune (1984) -> REJECT
+  const dune = evaluateArchiveCandidate(
+    { title: 'Dune', year: 2021, category: 'movie' },
+    { identifier: 'dune-1984', title: 'Dune', year: 1984, durationSeconds: 8220 }
+  );
+  assert.equal(dune.outcome, 'REJECT');
+  assert.equal(dune.identityStatus, 'REJECTED');
+
+  // 7. Missing candidate year with same title -> POSSIBLE_MATCH (never VERIFIED_MATCH)
+  const missingCandYear = evaluateArchiveCandidate(
+    { title: 'The Odyssey', year: 2026, category: 'movie' },
+    { identifier: 'odyssey-unknown-year', title: 'The Odyssey', durationSeconds: 7200 }
+  );
+  assert.equal(missingCandYear.outcome, 'LOW_CONFIDENCE');
+  assert.equal(missingCandYear.identityStatus, 'POSSIBLE_MATCH');
+
+  // 8. Alternate title must never bypass year validation
+  const altBypassAttempt = evaluateArchiveCandidate(
+    { title: 'The Odyssey', alternateTitles: ['Odyssey'], year: 2026, category: 'movie' },
+    { identifier: 'odyssey-1997-alt', title: 'Odyssey', year: 1997, durationSeconds: 10000 }
+  );
+  assert.equal(altBypassAttempt.outcome, 'REJECT');
+  assert.equal(altBypassAttempt.identityStatus, 'REJECTED');
+});
+
+test('InternetArchiveProvider live API: The Odyssey (2026) rejects 1997/2016/trailers', async () => {
+  const provider = new InternetArchiveProvider();
+  const res = await provider.resolveSources({
+    mediaId: 'imdb:tt33764258',
+    title: 'The Odyssey',
+    year: 2026,
+    category: 'movie',
+    directors: ['Christopher Nolan'],
+  });
+  assert.equal(res.sources.length, 0, 'The Odyssey (2026) must never return an older adaptation or trailer');
+  assert.equal(res.diagnostic.available, false);
+  assert.equal(res.diagnostic.mediaIdentityVerified, false);
+});

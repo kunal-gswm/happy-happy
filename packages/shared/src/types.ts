@@ -163,6 +163,8 @@ export interface AudioTrackInfo {
   channels?: number;
 }
 
+export type IdentityValidationStatus = 'VERIFIED_MATCH' | 'POSSIBLE_MATCH' | 'REJECTED';
+
 export interface PlayableSource {
   id: string;
   providerId: string;
@@ -170,7 +172,13 @@ export interface PlayableSource {
   providerType: 'local' | 'jellyfin' | 'plex' | 'archive' | 'custom' | 'official';
   title: string;
   matchedTitle: string;
+  matchedYear?: number;
   matchConfidence: number;
+  identityStatus?: IdentityValidationStatus;
+  identityReason?: string;
+  sourceDiscovered?: boolean;
+  mediaIdentityVerified?: boolean;
+  playbackFormatSupported?: boolean;
   licenseType: 'public_domain' | 'creative_commons' | 'user_owned' | 'authorized';
   variants: QualityVariant[];
   subtitles: SubtitleTrack[];
@@ -187,6 +195,12 @@ export interface ProviderDiagnostic {
   providerName: string;
   enabled?: boolean;
   status?: 'available' | 'no_match' | 'rejected' | 'error' | 'disabled' | 'not_configured';
+  identityStatus?: IdentityValidationStatus;
+  matchedTitle?: string;
+  matchedYear?: number;
+  sourceDiscovered?: boolean;
+  mediaIdentityVerified?: boolean;
+  playbackFormatSupported?: boolean;
   resourceFormat?: string;
   resolution?: string;
   bitrateKbps?: number;
